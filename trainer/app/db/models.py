@@ -95,7 +95,8 @@ class RegDataset(Base):
     script_version: Mapped[str] = mapped_column(String(100), nullable=False)
     retrieval_config_version: Mapped[str] = mapped_column(String(20), nullable=False)
     validation_set_version: Mapped[str] = mapped_column(String(20), nullable=False)
-    test_set_version: Mapped[str] = mapped_column(ForeignKey("reg_test_sets.test_set_version"), nullable=False)
+    # 시험셋 없이 등록한 데이터셋은 null(design-changes 9번). 이 데이터셋으로는 평가 · 등록을 하지 않는다
+    test_set_version: Mapped[Optional[str]] = mapped_column(ForeignKey("reg_test_sets.test_set_version"))
     eval_slide_version: Mapped[str] = mapped_column(String(20), nullable=False)
     storage_uri: Mapped[str] = mapped_column(Text, nullable=False)
     change_note: Mapped[str] = mapped_column(Text, nullable=False)

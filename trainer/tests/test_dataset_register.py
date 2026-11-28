@@ -225,6 +225,19 @@ def mutate_test_not_human(source: Path) -> None:
     write_jsonl(source / "test.jsonl", [row])
 
 
+def mutate_gold_on_non_answerable(source: Path) -> None:
+    row = eval_row("VALIDATION", "VAL_COURSE", "val-q1")
+    row["label"] = "INSUFFICIENT_EVIDENCE"
+    row["target"] = 0
+    write_jsonl(source / "validation.jsonl", [row])
+
+
+def mutate_gold_flag_mismatch(source: Path) -> None:
+    row = eval_row("VALIDATION", "VAL_COURSE", "val-q1")
+    row["gold_in_candidates"] = False
+    write_jsonl(source / "validation.jsonl", [row])
+
+
 @pytest.mark.parametrize(
     "mutate",
     [
@@ -233,6 +246,8 @@ def mutate_test_not_human(source: Path) -> None:
         mutate_gold_outside_candidates,
         mutate_course_overlap,
         mutate_test_not_human,
+        mutate_gold_on_non_answerable,
+        mutate_gold_flag_mismatch,
     ],
 )
 def test_6_4_1_validation_failures_are_601(api, data_settings, mutate):
@@ -372,3 +387,52 @@ def test_meta_match_criteria_must_equal_design_values(api, data_settings):
 
     assert response.status_code == 400
     assert response.json()["result_code"] == 601
+
+
+def test_register_without_test_set(api, data_settings):
+    """design-changes 9번: test.jsonl이 없으면 test_set_version = null로 등록한다."""
+    client, factory = api
+    source = make_source(data_settings.data_root)
+    (source / "test.jsonl").unlink()
+    write_jsonl(source / "eval_reference_chunks.jsonl", [{
+        "lecture_id": "VAL_COURSE_L01", "source_key": "val-p2-c0", "page_no": 2, "chunk_index": 0,
+        "text": "검증 교안 조각",
+    }])
+
+    response = register(client, source)
+
+    assert response.status_code == 200
+    data = response.json()["data"]
+    assert data["test_set_version"] is None
+    assert "TEST" not in data["statistics"]
+    assert "TEST" not in data["courses_by_split"]
+    assert data["gold_in_candidates_rate"] == {"VALIDATION": 1.0}
+    assert "test.jsonl" not in {path.name for path in Path(data["storage_uri"]).iterdir()}
+    with factory() as session:
+        assert session.scalar(select(func.count()).select_from(RegTestSet)) == 0
+
+    listed = client.get("/api/v1/datasets", headers=KEY).json()["data"]["datasets"]
+    assert listed[0]["test_set_version"] is None and listed[0]["test_use_count"] is None
+    detail = client.get(f"/api/v1/datasets/{data['dataset_version']}", headers=KEY)
+    assert detail.status_code == 200 and detail.json()["data"]["test_set_version"] is None
+
+    # 시험셋을 더해 다시 등록하면 검증셋 버전은 이어 쓰고 시험셋 버전이 새로 생긴다
+    with_test = make_source(data_settings.data_root, "with-test")
+    second = register(client, with_test).json()["data"]
+    assert second["validation_set_version"] == data["validation_set_version"]
+    assert second["test_set_version"] == "test-v1"
+
+
+def test_dataset_version_field_does_not_change_content_hash(api, data_settings):
+    """행의 dataset_version 꼬리표만 다르면 같은 검증셋으로 본다."""
+    client, _ = api
+    first = make_source(data_settings.data_root, "first")
+    second = make_source(data_settings.data_root, "second")
+    row = eval_row("VALIDATION", "VAL_COURSE", "val-q1")
+    row["dataset_version"] = "ds-draft-6"
+    write_jsonl(second / "validation.jsonl", [row])
+
+    first_data = register(client, first).json()["data"]
+    second_data = register(client, second).json()["data"]
+
+    assert second_data["validation_set_version"] == first_data["validation_set_version"]

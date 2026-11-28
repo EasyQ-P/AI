@@ -105,7 +105,7 @@ def list_datasets(
     total_count = session.scalar(select(func.count()).select_from(RegDataset)) or 0
     rows = session.execute(
         select(RegDataset, RegTestSet.test_use_count)
-        .join(RegTestSet, RegDataset.test_set_version == RegTestSet.test_set_version)
+        .outerjoin(RegTestSet, RegDataset.test_set_version == RegTestSet.test_set_version)
         .order_by(RegDataset.created_at.desc(), RegDataset.dataset_version.desc())
         .offset((page - 1) * size)
         .limit(size)
@@ -134,7 +134,7 @@ def get_dataset(dataset_version: str, session: Annotated[Session, Depends(get_se
     """7.4.4 데이터셋 상세 (T-02)"""
     row = session.execute(
         select(RegDataset, RegTestSet.test_use_count)
-        .join(RegTestSet, RegDataset.test_set_version == RegTestSet.test_set_version)
+        .outerjoin(RegTestSet, RegDataset.test_set_version == RegTestSet.test_set_version)
         .where(RegDataset.dataset_version == dataset_version)
     ).first()
     if row is None:

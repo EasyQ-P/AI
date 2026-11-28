@@ -23,6 +23,10 @@ TEST_FILE = "test.jsonl"
 EVAL_CHUNKS_FILE = "eval_reference_chunks.jsonl"
 EVAL_META_FILE = "meta.json"
 DATASET_FILES = (TRAIN_FILE, VALIDATION_FILE, TEST_FILE, EVAL_CHUNKS_FILE, EVAL_META_FILE)
+# 시험셋은 선택(design-changes 9번): 없으면 test_set_version = null, auto_pipeline=false 학습만 허용
+OPTIONAL_FILES = (TEST_FILE,)
+# 내용 해시에서 빼는 필드: 같은 내용을 다시 만들 때 붙는 꼬리표라 버전 재사용 판단에 쓰지 않는다
+HASH_IGNORED_FIELDS = ("dataset_version",)
 
 LABELS = ("ANSWERABLE", "INSUFFICIENT_EVIDENCE", "OPINION")
 EVIDENCE_TYPES = ("DOCUMENT", "TRANSCRIPT")
@@ -125,13 +129,14 @@ class ValidationReport:
     content_hashes: dict[str, str] = field(default_factory=dict)
     eval_chunks: list[EvalSlideChunk] = field(default_factory=list)
     eval_chunks_hash: str = ""
+    has_test: bool = False
 
 
 @dataclass
 class RegistrationResult:
     dataset_version: str
     validation_set_version: str
-    test_set_version: str
+    test_set_version: Optional[str]
     eval_slide_version: str
     contains_aihub: bool
     storage_uri: str
@@ -167,11 +172,18 @@ def _is_aihub_row(row: Any) -> bool:
     return str(row.get("source", "")).strip().upper() == "AIHUB"
 
 
-def _sha256_file(path: Path) -> str:
+def _content_hash(path: Path) -> str:
+    """JSONL 내용 해시. 행 순서는 지키고, 키 순서 · 공백 · HASH_IGNORED_FIELDS는 보지 않는다."""
     digest = hashlib.sha256()
-    with path.open("rb") as source:
-        for block in iter(lambda: source.read(1024 * 1024), b""):
-            digest.update(block)
+    with path.open("r", encoding="utf-8") as source:
+        for line in source:
+            if not line.strip():
+                continue
+            row = json.loads(line)
+            if isinstance(row, dict):
+                row = {key: value for key, value in row.items() if key not in HASH_IGNORED_FIELDS}
+            digest.update(json.dumps(row, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8"))
+            digest.update(b"\n")
     return digest.hexdigest()
 
 
@@ -332,8 +344,11 @@ def _validate_eval_row(
         missing_gold = sorted(set(gold_ids) - candidate_ids)
         if missing_gold:
             _add_error(report, file_name, line, "gold evidence must be inside candidates")
-        if row.get("gold_in_candidates") is True and not gold_ids:
-            _add_error(report, file_name, line, "gold_in_candidates requires gold evidence")
+        # 3.3.3: 정답 근거는 답변 가능일 때만 채우고, 있으면 후보 안에 있으므로 gold_in_candidates = true
+        if gold_ids and row.get("label") != "ANSWERABLE":
+            _add_error(report, file_name, line, "gold evidence is only for ANSWERABLE questions")
+        if _is_bool(row.get("gold_in_candidates")) and row.get("gold_in_candidates") != bool(gold_ids):
+            _add_error(report, file_name, line, "gold_in_candidates must match gold_evidence_ids")
     if not _is_bool(row.get("gold_in_candidates")):
         _add_error(report, file_name, line, "gold_in_candidates must be boolean")
     if row.get("label_source") not in ("HUMAN", "LLM_HUMAN"):
@@ -375,7 +390,10 @@ def _validate_eval_files(
     valid_rows: dict[str, list[dict[str, Any]]] = {"VALIDATION": [], "TEST": []}
     courses: dict[str, set[str]] = {"VALIDATION": set(), "TEST": set()}
     course_lines: dict[str, dict[str, int]] = {"VALIDATION": {}, "TEST": {}}
+    report.has_test = (source_dir / TEST_FILE).exists()
     for split, file_name in (("VALIDATION", VALIDATION_FILE), ("TEST", TEST_FILE)):
+        if split == "TEST" and not report.has_test:
+            continue
         for line, row in _read_jsonl(source_dir / file_name, report):
             if _validate_eval_row(row, file_name, split, line, report) and isinstance(row, dict):
                 valid_rows[split].append(row)
@@ -488,22 +506,25 @@ def validate_dataset(source_dir: Path) -> ValidationReport:
             "pairs": len(train_rows),
         },
         "VALIDATION": _distribution(eval_rows["VALIDATION"], ("label", "source", "question_source")),
-        "TEST": _distribution(eval_rows["TEST"], ("label", "source", "question_source")),
     }
+    eval_splits = ("VALIDATION", "TEST") if report.has_test else ("VALIDATION",)
+    if report.has_test:
+        report.statistics["TEST"] = _distribution(eval_rows["TEST"], ("label", "source", "question_source"))
+    else:
+        del courses_by_split["TEST"]
     report.courses_by_split = {split: sorted(courses) for split, courses in courses_by_split.items()}
-    for split in ("VALIDATION", "TEST"):
+    for split in eval_splits:
         answerable = [row for row in eval_rows[split] if row.get("label") == "ANSWERABLE"]
         hits = sum(row.get("gold_in_candidates") is True for row in answerable)
         report.gold_in_candidates_rate[split] = hits / len(answerable) if answerable else 0.0
 
-    for file_name in (VALIDATION_FILE, TEST_FILE):
-        path = source_dir / file_name
-        if path.is_file():
+    hashed_files = (VALIDATION_FILE, TEST_FILE) if report.has_test else (VALIDATION_FILE,)
+    if not report.errors:
+        for file_name in hashed_files:
             try:
-                report.content_hashes[file_name] = _sha256_file(path)
-            except OSError:
-                if not any(error.file == file_name for error in report.errors):
-                    _add_error(report, file_name, 0, "file cannot be read")
+                report.content_hashes[file_name] = _content_hash(source_dir / file_name)
+            except (OSError, UnicodeError, json.JSONDecodeError):
+                _add_error(report, file_name, 0, "file cannot be read")
     report.eval_chunks_hash = _chunks_hash(report.eval_chunks)
     return report
 
@@ -529,8 +550,8 @@ def _existing_file_hash(storage_uri: str, file_name: str, datasets_root: Path) -
     if not file_path.is_file():
         return None
     try:
-        return _sha256_file(file_path)
-    except OSError:
+        return _content_hash(file_path)
+    except (OSError, UnicodeError, json.JSONDecodeError):
         return None
 
 
@@ -543,6 +564,8 @@ def _reused_file_version(
 ) -> Optional[str]:
     datasets = session.scalars(select(RegDataset).order_by(RegDataset.created_at.desc())).all()
     for dataset in datasets:
+        if getattr(dataset, version_attribute) is None:
+            continue
         if _existing_file_hash(dataset.storage_uri, file_name, datasets_root) == content_hash:
             return str(getattr(dataset, version_attribute))
     return None
@@ -607,6 +630,8 @@ def build_eval_slide_chunks(
 
 def _copy_dataset_files(source_dir: Path, destination: Path) -> None:
     for file_name in DATASET_FILES:
+        if file_name in OPTIONAL_FILES and not (source_dir / file_name).exists():
+            continue
         source = (source_dir / file_name).resolve()
         source.relative_to(source_dir)
         if not source.is_file():
@@ -641,18 +666,23 @@ def register_validated_dataset(
             (row.validation_set_version for row in existing_datasets),
             "val-v",
         )
-    test_version = _reused_file_version(
-        session,
-        TEST_FILE,
-        report.content_hashes[TEST_FILE],
-        "test_set_version",
-        datasets_root,
-    )
-    if test_version is None:
-        test_version = _next_version((row.test_set_version for row in existing_datasets), "test-v")
+    test_version: Optional[str] = None
+    if report.has_test:
+        test_version = _reused_file_version(
+            session,
+            TEST_FILE,
+            report.content_hashes[TEST_FILE],
+            "test_set_version",
+            datasets_root,
+        )
+        if test_version is None:
+            test_version = _next_version(
+                (row.test_set_version for row in existing_datasets if row.test_set_version),
+                "test-v",
+            )
 
     prior_eval_versions = set(session.scalars(select(RegEvalSlideChunk.eval_slide_version).distinct()))
-    new_test_version = session.get(RegTestSet, test_version) is None
+    new_test_version = test_version is not None and session.get(RegTestSet, test_version) is None
     parent_version = existing_datasets[0].dataset_version if existing_datasets else None
     final_dir = datasets_root / dataset_version
     temp_dir = Path(tempfile.mkdtemp(prefix=f".{dataset_version}-", dir=str(datasets_root)))
