@@ -82,7 +82,7 @@
     - 코드: `modules/dataset`(`validate_dataset` · `register_validated_dataset` · `build_eval_slide_chunks`), `app/api/datasets.py` · `eval_slide_chunks.py`, 마이그레이션 `8b7f2e1c9a4d`, 테스트 `trainer/tests/test_dataset_register.py`
     - Claude 수정(11/28): ① **시험셋 선택**(design-changes 9번) — test.jsonl이 없으면 `test_set_version = null`, 목록 · 상세는 outer join ② 버전 재사용 내용 해시에서 행의 `dataset_version` 꼬리표 제외 ③ 3.3.3 정답 근거 검사 보강(ANSWERABLE만, `gold_in_candidates` = 정답 근거 유무) ④ `from __future__ import annotations` 제거(ruff가 `X | None` 표기를 요구해\| None`을 요구해 3.9 규칙과 충돌)
     - 테스트 실행 메모: 메인 체크아웃의 `.venv`를 worktree에서 쓰면 메인 코드를 불러온다 → `PYTHONPATH=<worktree>/trainer;<worktree>/retrieval/src`로 실행
-    - 알려진 문제: `test_job_runner.py::test_job_succeeds_with_progress_and_curve`가 전체 실행 중 한 번 실패, 단독 3회 · 전체 재실행은 통과(시간 의존으로 보임, 지켜보기)
+    - ~~알려진 문제: `test_job_runner.py` 간헐 실패~~ → 11/28 원인 확인 · 수정: Windows에서 API가 `status.json`을 읽는 순간 worker의 `os.replace`가 거부됨(WinError 5). `write_json_atomic`이 Windows에서만 짧게 다시 시도(학과 서버 Linux는 해당 없음)
     - 11/27 결정:
       - C4 `chunk_key = source_key`. `course_id`는 행에 있으면 그대로, 없으면 `lecture_id.rsplit("_",1)[0]`(3.3.3 `6.006_S20_L01` → `6.006_S20`). 검증 · 시험 강좌가 아니면 601. `meta.json` 기준값(5 · 0.8 · 0.3)이 설계와 다르면 601. 7.4.28 `match_rule`은 설계 이름(ngram · chunk_overlap · session_ratio)으로 내보냄
       - C5 임시 폴더 복사 → DB 커밋 뒤 이름 바꾸기, 실패 시 정리. `upload/` 밖(`resolve()` 후 검사) 601
@@ -94,6 +94,13 @@
   - Codex 검토(11/27): A1 `/health`의 `model_loaded`는 지금 API 프로세스(8000) 자기 메모리를 본다 → 8001에 짧은 제한 시간으로 물어보는 방식으로 바꾸기 · C1 학습 작업과 판정 모델이 같은 GPU를 쓰지 않도록 8000 · 8001 공용 잠금(파일 잠금) + 강연 중 학습 요청 우선순위 정하기 · C3 keepalive API 추가 시 `test_routes.py` "28개" 갱신
   - 5-1. LLM_ONLY 판정 프롬프트 `llm-only-v1` 확정: 서비스 대체 판정과 베이스라인 ③이 같은 프롬프트(τ_LLM). 원본 위치 제안 `retrieval` 패키지 (Claude + 팀)
 - [ ] 6. 학습 한 바퀴: 학습 → 평가 → fp16 변환 → 등록 → 서빙 전환 · 롤백 (Claude, 테스트 Codex) — **엄윤종 최종 데이터셋** · 3b · 5 · 5-1 필요
+  - [x] 6-1. 학습 코드(11/28, 브랜치 `feature/dataset-register`, Claude): `modules/train`
+    - `pairs.py` `build_pairs`(어려운 오답은 `pair_id` 끝 `:hn{순위}`로 순위 판단, `hard_negatives`개까지, `pos_weight` = 음성/양성 쌍) · `build_eval_questions`(정답 근거가 후보에 없는 답변 가능 질문 제외)
+    - `loop.py` `train`: 시드마다 에폭 → 검증 질문 단위 AUC(후보 최고 로짓) → patience 조기 종료(**0이면 끝까지**) → 시드별 최고 에폭 저장 → 최고 시드를 `{DATA_ROOT}/checkpoints/{job_id}/checkpoint/`(+ `train_meta.json`)로, 나머지 시드 폴더 삭제. **valid_loss는 질문 단위 BCE**(설계에 정의 없음, AUC와 같은 단위로)
+    - `torch_backend.py`: AutoModelForSequenceClassification(num_labels=1), only_second 자르기 · dynamic padding, BCEWithLogits(pos_weight), AdamW(bias · LayerNorm 제외 decay), 선형 warmup, CUDA면 fp16 autocast + GradScaler, fp32 저장. **torch가 로컬 · CI에 없어 이 파일은 시험 안 됨 → 학과 서버에서 작은 설정(epochs 1, seeds [42])으로 먼저 확인**
+    - `job.py` `run_train_job`(작업 실행기 `DEFAULT_HANDLERS["train"]`), `config.py` 기본값 · 범위
+    - API: 7.4.7(202, request_id 멱등, 데이터셋 없음 613 · ARCHIVED 603 · 범위 밖 603 · init_from은 DATA_ROOT 안 폴더만, **auto_pipeline=true는 시험셋 없으면 603, 있으면 600 미구현**) · 7.4.8(`metrics` · `deployable`은 result에서, `error_code`는 fault 코드) · 7.4.9(**중단 접수만 하고 CANCELLED 응답**, 실제 상태는 7.4.8 — C10 이렇게 정함) · 7.4.10 · 7.4.11(보낸 키만 바꿈, 이력 행 보존)
+    - 테스트: `test_train_module.py` · `test_train_api.py`(가짜 백엔드 `tests/train_fakes.py`로 실제 작업 프로세스까지)
   - 시험셋 없는 데이터셋(`test_set_version` null)은 `auto_pipeline=false` 학습만 받고, 자동 연결 학습 · 평가 · 등록은 거부(design-changes 9번). 거부 오류 코드는 8.4에서 고른다
   - τ_LLM 측정 · 베이스라인 ③은 Sonnet **배치 API**로(검증 480 + 시험 약 300 ≈ $5 추정). 서비스 LLM_ONLY와 같은 모델 · 프롬프트 · 설정이어야 함. 키는 `easyq-ai`를 학과 서버 `.env`에만(서비스 키와 분리)
   - Codex 검토(11/27)에서 나온 것:
@@ -177,7 +184,8 @@ A-3 검수(엄윤종) → 엄윤종 최종 데이터셋 ┐
 ## 다음 할 일
 - Claude: 단계 1 · 2 끝(PR #7 · #8), 3a 끝(PR #11). 11/27 백엔드 v1.4 반영 + Codex 전체 검토 중 작은 수정 반영(브랜치 `feature/v14-reply`): 입력 오류 601/603, `.env` 절대 경로, prod API 설명서 끔, AI Hub 행 차단 강화, 검색 개수 검사, 깨진 status.json 격리. 나머지 지적은 단계 3b · 5 · 6에 적음.
 - Codex: 대기.
-- Claude 11/28: 3b 끝(브랜치 `feature/dataset-register`, `feature/backend-survey` 문서 포함, push 전) → IDF 차이 측정 → 학습 코드(ch04) 계획 → 구현.
+- Claude 11/28: 3b 끝 → IDF 차이 측정 끝 → 학습 코드(6-1) 끝(브랜치 `feature/dataset-register`, push 전). 다음: 일요일 학과 서버 명령(transformers 버전 고정, bge-reranker-v2-m3 내려받기 — 최의찬 승인 필요, 작은 설정 시험 학습).
+  - IDF 측정(11/28, 캐시 임베딩만, 숫자만): 전체 강의 IDF(rc-v1) vs 강의별 IDF(서비스). 검증 정답 상위 5/20 = 90.8%/98.75% vs 92.1%/98.54%, 검증 후보 20개 평균 겹침 93.3%, 어려운 오답 2,100개 중 224개(10.7%)가 바뀔 수 있음 → **차이 작음, 월요일 학습은 rc-v1 그대로.** 이후 `HybridSearcher`를 강의별 IDF로 바꾸는 것(서비스와 맞춤)과 시험셋 후보를 강의별 기준으로 만드는지 엄윤종 확인은 따로 제안.
 - 사람(최의찬): 끝 — rc-v1 zip 엄윤종 전달, slides-v4 코드 요청, 관리자 문의(답변 대기), 로컬 .env를 SQLite · ./data/local로, Gemini 키는 지금 키 · 본인 결제 하나로 개발 · 시연 모두 사용(실배포 없음, 11/26 결정), 설계 변경(design-changes.md) 팀 공유(11/26, 합의 답변 대기 — 3번은 백엔드 v1.4 임대 방식으로 바뀜). 11/27 [백엔드] v1.4 회신 · 엄윤종 PR #12 리뷰 메시지 보냄, [백엔드] 조율 메시지(서비스 우선 항목 1-1~1-4) 보냄 — `retrieval-v0.1.0` 태그 push 승인은 아직. 남음 — 단계 4 서버 올리기, AI Hub 5-2 전제 3가지 확인. (검증 480 검수는 엄윤종 단독으로 바뀜)
 
 ## 나중에 (Should, v1.0 이후)
