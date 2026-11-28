@@ -36,6 +36,7 @@ HOLD_REASONS = ("precision_drop", "below_target")
 MODEL_STATUSES = ("REGISTERED", "DELETED")
 SERVING_MODES = ("CUSTOM", "LLM_ONLY")
 DEPLOY_OPERATIONS = ("SWITCH", "ROLLBACK")
+DATASET_STATUSES = ("READY", "ARCHIVED")
 
 
 def utcnow() -> datetime:
@@ -86,7 +87,6 @@ class RegDataset(Base):
 
     dataset_version: Mapped[str] = mapped_column(String(20), primary_key=True)
     parent_version: Mapped[Optional[str]] = mapped_column(ForeignKey("reg_datasets.dataset_version"))
-    # 값 목록이 설계서에 없다(PROGRESS.md 질문). 정해지면 CHECK를 단다.
     status: Mapped[str] = mapped_column(String(20), nullable=False)
     contains_aihub: Mapped[bool] = mapped_column(Boolean, nullable=False)
     statistics: Mapped[dict] = mapped_column(JsonType, nullable=False)
@@ -100,6 +100,8 @@ class RegDataset(Base):
     storage_uri: Mapped[str] = mapped_column(Text, nullable=False)
     change_note: Mapped[str] = mapped_column(Text, nullable=False)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow, nullable=False)
+
+    __table_args__ = (CheckConstraint(_in("status", DATASET_STATUSES), name="status"),)
 
 
 class RegTrainConfig(Base):

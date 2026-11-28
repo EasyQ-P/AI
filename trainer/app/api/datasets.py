@@ -1,23 +1,98 @@
 """7.4.2~7.4.5 데이터셋 (T-01~T-03)."""
 
+from pathlib import Path
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query
+from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.core.config import get_settings
 from app.core.errors import Code, TrainerError, not_implemented, ok
 from app.core.timefmt import to_kst_iso
 from app.db import get_session
 from app.db.models import RegDataset, RegTestSet
+from modules.dataset import DATASET_FILES, register_validated_dataset, validate_dataset
+from modules.fault import record_fault
 
 router = APIRouter(tags=["datasets"])
 
 
+class RegisterDatasetRequest(BaseModel):
+    source_dir: str = Field(min_length=1)
+    script_version: str = Field(min_length=1, max_length=100)
+    retrieval_config_version: str = Field(min_length=1, max_length=20)
+    change_note: str = Field(min_length=1)
+
+
+def _dataset_error(session: Session, file_name: str, line: int, reason: str) -> TrainerError:
+    error = {"file": file_name, "line": line, "reason": reason}
+    record_fault(
+        int(Code.DATASET_INVALID),
+        "dataset",
+        None,
+        f"dataset validation failed: {file_name}:{line} ({reason})",
+        session=session,
+    )
+    return TrainerError(Code.DATASET_INVALID, "dataset validation failed", {"errors": [error]})
+
+
 @router.post("/datasets")
-async def register_dataset() -> dict:
+def register_dataset(
+    body: RegisterDatasetRequest,
+    session: Annotated[Session, Depends(get_session)],
+) -> dict:
     """7.4.2 데이터셋 버전 등록 (T-01)"""
-    raise not_implemented("7.4.2")
+    upload_root = (get_settings().data_root / "upload").resolve()
+    try:
+        source_dir = Path(body.source_dir).resolve()
+        source_dir.relative_to(upload_root)
+    except (OSError, ValueError):
+        raise _dataset_error(session, "source_dir", 0, "source_dir must be inside DATA_ROOT/upload") from None
+    if not source_dir.is_dir():
+        raise _dataset_error(session, "source_dir", 0, "source_dir is not a directory")
+    for file_name in DATASET_FILES:
+        path = source_dir / file_name
+        if not path.exists():
+            continue
+        try:
+            path.resolve().relative_to(source_dir)
+        except (OSError, ValueError):
+            raise _dataset_error(session, file_name, 0, "file must be inside source_dir") from None
+
+    report = validate_dataset(source_dir)
+    if report.errors:
+        errors = [error.as_dict() for error in report.errors]
+        record_fault(
+            int(Code.DATASET_INVALID),
+            "dataset",
+            None,
+            f"dataset validation failed: {len(errors)} error(s)",
+            session=session,
+        )
+        raise TrainerError(Code.DATASET_INVALID, "dataset validation failed", {"errors": errors})
+
+    result = register_validated_dataset(
+        session,
+        source_dir,
+        report,
+        body.script_version,
+        body.retrieval_config_version,
+        body.change_note,
+    )
+    return ok({
+        "dataset_version": result.dataset_version,
+        "validation_set_version": result.validation_set_version,
+        "test_set_version": result.test_set_version,
+        "eval_slide_version": result.eval_slide_version,
+        "contains_aihub": result.contains_aihub,
+        "storage_uri": result.storage_uri,
+        "statistics": result.statistics,
+        "courses_by_split": result.courses_by_split,
+        "gold_in_candidates_rate": result.gold_in_candidates_rate,
+        "errors": [],
+    })
 
 
 @router.get("/datasets")
