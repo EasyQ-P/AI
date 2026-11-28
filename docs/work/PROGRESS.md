@@ -25,6 +25,15 @@
 - 1-4 기록 · 재생(record/replay) 시험: 강의 하나 + 질문 몇 개로 LLM API를 한 번만 부르고 응답을 저장해 반복 시험(비용 절감). 강의 · 질문 고르기
 - 그 밖에 백엔드에 알릴 것: 기본 `retrieval_version="easyq-v0.3-768-c800-o100"` → rc-v1으로, 7.4.28 클라이언트 없음
 
+**백엔드 회신(11/28) 반영**
+- R3 · R4는 백엔드, AI는 검토. dev-현준 → dev PR이 열리면 AI가 R3 · R4 코드(검색 · 판정 호출 · 프롬프트 · τ 단위 · 교안 입력) 검토 후 병합
+- 판정 모델 없이 LLM_ONLY로 이미 동작. 녹화 · 재생(`PROVIDER_MODE` live/record/replay)도 백엔드에 있음 → 기본값 replay 제안
+- **1-1 갱신:** 백엔드가 `to_tsvector` 대신 `retrieval` 토큰 · 위치로 tsvector를 직접 만든다(토큰은 같아짐). **IDF는 강연별 유지** → 학습 데이터(rc-v1, 전체 강의 IDF)와의 차이를 **월요일 학습 전에** 잰다
+- τ_LLM 0~100 통일(design-changes 10번), 모델 ID `claude-sonnet-5-5` 고정(11번)
+- 7.4.28 형식 v0.7에서 받음. 레포 셋 유지 합의
+- 키 · 단가 · `.env` 안내: 최의찬 정리 중(유료 API 키는 최의찬이 개인 메시지로 전달)
+- 교안 언어: 학습 · 검증 영어 원문, 시험셋 교안만 한국어 번역 제안(design-changes 12번, 엄윤종 회신 대기). 시험셋 없이 먼저 학습(9번)
+
 설계서와 달라지는 점은 `docs/work/design-changes.md`에 모은다(팀 공유용).
 
 ### 정해진 결정
@@ -65,11 +74,15 @@
     - **엄윤종에게 제안:** `ocw_slide_chunks.py`가 `retrieval.chunking`(`page_paragraphs` · `chunk_slides_with_stats` · OCW 패턴)을 불러 쓰면 규칙이 한 곳에만 있게 된다(PDF · zip 읽기만 스크립트에 남김)
   - A-2. ~~다르면 검증 후보 · 어려운 오답 다시 만들기~~ → 필요 없음(위)
   - A-3. 검증 480 검수 — 엄윤종 단독 전수 확인(설계서 3.3.1, 11/27 결정, 최의찬 할 일에서 뺌). 어려운 오답 2,100건(대본 1,719 + 교안 381)은 rc-v1 그대로 사용(재생성 불필요, 엄윤종 정정)
-- [~] 3. 기본 API: 3a 조회(7.4.1 · 7.4.3 · 7.4.4 · 7.4.24 · 7.4.25 · 7.4.27) → 3b 데이터셋 등록(7.4.2) (Codex, 브랜치 `feature/basic-api`)
+- [x] 3. 기본 API: 3a 조회(7.4.1 · 7.4.3 · 7.4.4 · 7.4.24 · 7.4.25 · 7.4.27) → 3b 데이터셋 등록(7.4.2) (Codex, 브랜치 `feature/basic-api`)
   - [x] 3a(11/26): Codex 구현 → Claude 리뷰 · 수정(DB 쓰는 핸들러를 `async def` → `def`로, 이벤트 루프 막힘 방지). `app/core/timefmt.py`(`to_kst_iso`), 테스트 `trainer/tests/test_api_read.py`
   - 시험 설정: `conftest.py`가 `DATA_ROOT`를 임시 폴더로 바꾸고 `api` fixture(임시 SQLite + 마이그레이션)를 둔다. API 시험은 이 fixture를 쓴다(실제 레지스트리를 건드리지 않게)
   - Codex 실행 메모: Codex는 git 기록을 쓸 수 없다 → Claude가 `dev`에서 worktree(`.claude/worktrees/<이름>`)를 만들고 Codex는 파일만 고친다. 커밋은 Claude가 리뷰 후
-  - [~] 3b 데이터셋 등록(7.4.2) + 7.4.28 GET /eval-slide-chunks — Codex 작업 중(11/27, 브랜치 `feature/dataset-register`, worktree `.claude/worktrees/dataset-register`), Claude 리뷰 11/28
+  - [x] 3b 데이터셋 등록(7.4.2) + 7.4.28 GET /eval-slide-chunks (11/28, 브랜치 `feature/dataset-register`): Codex 구현 → Claude 리뷰 · 수정
+    - 코드: `modules/dataset`(`validate_dataset` · `register_validated_dataset` · `build_eval_slide_chunks`), `app/api/datasets.py` · `eval_slide_chunks.py`, 마이그레이션 `8b7f2e1c9a4d`, 테스트 `trainer/tests/test_dataset_register.py`
+    - Claude 수정(11/28): ① **시험셋 선택**(design-changes 9번) — test.jsonl이 없으면 `test_set_version = null`, 목록 · 상세는 outer join ② 버전 재사용 내용 해시에서 행의 `dataset_version` 꼬리표 제외 ③ 3.3.3 정답 근거 검사 보강(ANSWERABLE만, `gold_in_candidates` = 정답 근거 유무) ④ `from __future__ import annotations` 제거(ruff가 `X \| None`을 요구해 3.9 규칙과 충돌)
+    - 테스트 실행 메모: 메인 체크아웃의 `.venv`를 worktree에서 쓰면 메인 코드를 불러온다 → `PYTHONPATH=<worktree>/trainer;<worktree>/retrieval/src`로 실행
+    - 알려진 문제: `test_job_runner.py::test_job_succeeds_with_progress_and_curve`가 전체 실행 중 한 번 실패, 단독 3회 · 전체 재실행은 통과(시간 의존으로 보임, 지켜보기)
     - 11/27 결정:
       - C4 `chunk_key = source_key`. `course_id`는 행에 있으면 그대로, 없으면 `lecture_id.rsplit("_",1)[0]`(3.3.3 `6.006_S20_L01` → `6.006_S20`). 검증 · 시험 강좌가 아니면 601. `meta.json` 기준값(5 · 0.8 · 0.3)이 설계와 다르면 601. 7.4.28 `match_rule`은 설계 이름(ngram · chunk_overlap · session_ratio)으로 내보냄
       - C5 임시 폴더 복사 → DB 커밋 뒤 이름 바꾸기, 실패 시 정리. `upload/` 밖(`resolve()` 후 검사) 601
@@ -81,6 +94,8 @@
   - Codex 검토(11/27): A1 `/health`의 `model_loaded`는 지금 API 프로세스(8000) 자기 메모리를 본다 → 8001에 짧은 제한 시간으로 물어보는 방식으로 바꾸기 · C1 학습 작업과 판정 모델이 같은 GPU를 쓰지 않도록 8000 · 8001 공용 잠금(파일 잠금) + 강연 중 학습 요청 우선순위 정하기 · C3 keepalive API 추가 시 `test_routes.py` "28개" 갱신
   - 5-1. LLM_ONLY 판정 프롬프트 `llm-only-v1` 확정: 서비스 대체 판정과 베이스라인 ③이 같은 프롬프트(τ_LLM). 원본 위치 제안 `retrieval` 패키지 (Claude + 팀)
 - [ ] 6. 학습 한 바퀴: 학습 → 평가 → fp16 변환 → 등록 → 서빙 전환 · 롤백 (Claude, 테스트 Codex) — **엄윤종 최종 데이터셋** · 3b · 5 · 5-1 필요
+  - 시험셋 없는 데이터셋(`test_set_version` null)은 `auto_pipeline=false` 학습만 받고, 자동 연결 학습 · 평가 · 등록은 거부(design-changes 9번). 거부 오류 코드는 8.4에서 고른다
+  - τ_LLM 측정 · 베이스라인 ③은 Sonnet **배치 API**로(검증 480 + 시험 약 300 ≈ $5 추정). 서비스 LLM_ONLY와 같은 모델 · 프롬프트 · 설정이어야 함. 키는 `easyq-ai`를 학과 서버 `.env`에만(서비스 키와 분리)
   - Codex 검토(11/27)에서 나온 것:
     - A5 자동 파이프라인의 변환 · 평가 단계 실패도 606으로 기록됨 → worker가 실패 단계를 보고, runner가 604 · 606 · 607 고르기
     - A6 fault_id가 `count + 1`이라 동시 기록 시 겹칠 수 있음, DB 커밋 뒤 파일 쓰기 실패 시 불일치 → 충돌 재시도 · 호출자가 트랜잭션 관리
@@ -161,8 +176,8 @@ A-3 검수(엄윤종) → 엄윤종 최종 데이터셋 ┐
 
 ## 다음 할 일
 - Claude: 단계 1 · 2 끝(PR #7 · #8), 3a 끝(PR #11). 11/27 백엔드 v1.4 반영 + Codex 전체 검토 중 작은 수정 반영(브랜치 `feature/v14-reply`): 입력 오류 601/603, `.env` 절대 경로, prod API 설명서 끔, AI Hub 행 차단 강화, 검색 개수 검사, 깨진 status.json 격리. 나머지 지적은 단계 3b · 5 · 6에 적음.
-- Codex: 3b 작업 중(11/27, C4 · C6 결정 반영).
-- Claude 11/28~: 3b 리뷰 → 학습 코드(ch04) → 위 일정표.
+- Codex: 대기.
+- Claude 11/28: 3b 끝(브랜치 `feature/dataset-register`, `feature/backend-survey` 문서 포함, push 전) → IDF 차이 측정 → 학습 코드(ch04) 계획 → 구현.
 - 사람(최의찬): 끝 — rc-v1 zip 엄윤종 전달, slides-v4 코드 요청, 관리자 문의(답변 대기), 로컬 .env를 SQLite · ./data/local로, Gemini 키는 지금 키 · 본인 결제 하나로 개발 · 시연 모두 사용(실배포 없음, 11/26 결정), 설계 변경(design-changes.md) 팀 공유(11/26, 합의 답변 대기 — 3번은 백엔드 v1.4 임대 방식으로 바뀜). 11/27 [백엔드] v1.4 회신 · 엄윤종 PR #12 리뷰 메시지 보냄, [백엔드] 조율 메시지(서비스 우선 항목 1-1~1-4) 보냄 — `retrieval-v0.1.0` 태그 push 승인은 아직. 남음 — 단계 4 서버 올리기, AI Hub 5-2 전제 3가지 확인. (검증 480 검수는 엄윤종 단독으로 바뀜)
 
 ## 나중에 (Should, v1.0 이후)
