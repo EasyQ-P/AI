@@ -80,7 +80,7 @@
   - Codex 실행 메모: Codex는 git 기록을 쓸 수 없다 → Claude가 `dev`에서 worktree(`.claude/worktrees/<이름>`)를 만들고 Codex는 파일만 고친다. 커밋은 Claude가 리뷰 후
   - [x] 3b 데이터셋 등록(7.4.2) + 7.4.28 GET /eval-slide-chunks (11/28, 브랜치 `feature/dataset-register`): Codex 구현 → Claude 리뷰 · 수정
     - 코드: `modules/dataset`(`validate_dataset` · `register_validated_dataset` · `build_eval_slide_chunks`), `app/api/datasets.py` · `eval_slide_chunks.py`, 마이그레이션 `8b7f2e1c9a4d`, 테스트 `trainer/tests/test_dataset_register.py`
-    - Claude 수정(11/28): ① **시험셋 선택**(design-changes 9번) — test.jsonl이 없으면 `test_set_version = null`, 목록 · 상세는 outer join ② 버전 재사용 내용 해시에서 행의 `dataset_version` 꼬리표 제외 ③ 3.3.3 정답 근거 검사 보강(ANSWERABLE만, `gold_in_candidates` = 정답 근거 유무) ④ `from __future__ import annotations` 제거(ruff가 `X \| None`을 요구해 3.9 규칙과 충돌)
+    - Claude 수정(11/28): ① **시험셋 선택**(design-changes 9번) — test.jsonl이 없으면 `test_set_version = null`, 목록 · 상세는 outer join ② 버전 재사용 내용 해시에서 행의 `dataset_version` 꼬리표 제외 ③ 3.3.3 정답 근거 검사 보강(ANSWERABLE만, `gold_in_candidates` = 정답 근거 유무) ④ `from __future__ import annotations` 제거(ruff가 `X | None` 표기를 요구해\| None`을 요구해 3.9 규칙과 충돌)
     - 테스트 실행 메모: 메인 체크아웃의 `.venv`를 worktree에서 쓰면 메인 코드를 불러온다 → `PYTHONPATH=<worktree>/trainer;<worktree>/retrieval/src`로 실행
     - 알려진 문제: `test_job_runner.py::test_job_succeeds_with_progress_and_curve`가 전체 실행 중 한 번 실패, 단독 3회 · 전체 재실행은 통과(시간 의존으로 보임, 지켜보기)
     - 11/27 결정:
