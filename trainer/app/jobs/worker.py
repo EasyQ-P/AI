@@ -12,10 +12,12 @@ import importlib
 import json
 import os
 import sys
+import time
 import traceback
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+REPLACE_RETRIES = 20
 FINAL_STATUSES = ("SUCCEEDED", "FAILED", "HELD", "CANCELLED")
 REPORT_FIELDS = (
     "stage", "hold_reason", "progress", "config", "curve", "best_epoch", "checkpoint_uri",
@@ -38,7 +40,15 @@ class JobHeld(Exception):
 def write_json_atomic(path: Path, value: dict) -> None:
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
-    os.replace(tmp, path)
+    # Windows(로컬 개발)에서는 API 프로세스가 같은 파일을 읽는 순간 바꿔 쓰기가 거부된다. 잠깐 뒤 다시 시도한다.
+    for attempt in range(REPLACE_RETRIES):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            if os.name != "nt" or attempt == REPLACE_RETRIES - 1:
+                raise
+            time.sleep(0.05)
 
 
 class JobContext:

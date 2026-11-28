@@ -38,7 +38,7 @@ ACTIVE_STATUSES = ("QUEUED", "RUNNING")
 FAULT_CODES = {"collect": Code.COLLECTION_FAILED, "train": Code.TRAIN_FAILED,
                "eval": Code.EVAL_FAILED, "export": Code.EXPORT_FAILED}
 # 작업 종류 → 핸들러("모듈:함수"). 학습 · 변환 · 평가 · 수집 모듈을 만들면 여기에 넣는다.
-DEFAULT_HANDLERS: dict = {}
+DEFAULT_HANDLERS: dict = {"train": "modules.train.job:run_train_job"}
 TRAINER_DIR = Path(__file__).resolve().parents[2]
 
 
