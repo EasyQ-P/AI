@@ -138,6 +138,29 @@ def test_job_check_constraints(session: Session, fields: dict) -> None:
         session.commit()
 
 
+def test_dataset_status_check_constraint(session: Session) -> None:
+    session.add(RegTestSet(test_set_version="test-v1"))
+    session.flush()
+    session.add(
+        RegDataset(
+            dataset_version="ds-v1",
+            status="DRAFT",
+            contains_aihub=False,
+            statistics={},
+            courses_by_split={},
+            script_version="build-dataset@0.1.0",
+            retrieval_config_version="rc-v1",
+            validation_set_version="val-v1",
+            test_set_version="test-v1",
+            eval_slide_version="es-v1",
+            storage_uri="/tmp/ds-v1",
+            change_note="invalid status",
+        )
+    )
+    with pytest.raises(IntegrityError):
+        session.commit()
+
+
 def test_foreign_keys_are_enforced(session: Session) -> None:
     session.add(
         RegEvaluation(
