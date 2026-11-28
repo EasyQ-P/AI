@@ -101,6 +101,7 @@
     - `job.py` `run_train_job`(작업 실행기 `DEFAULT_HANDLERS["train"]`), `config.py` 기본값 · 범위
     - API: 7.4.7(202, request_id 멱등, 데이터셋 없음 613 · ARCHIVED 603 · 범위 밖 603 · init_from은 DATA_ROOT 안 폴더만, **auto_pipeline=true는 시험셋 없으면 603, 있으면 600 미구현**) · 7.4.8(`metrics` · `deployable`은 result에서, `error_code`는 fault 코드) · 7.4.9(**중단 접수만 하고 CANCELLED 응답**, 실제 상태는 7.4.8 — C10 이렇게 정함) · 7.4.10 · 7.4.11(보낸 키만 바꿈, 이력 행 보존)
     - 테스트: `test_train_module.py` · `test_train_api.py`(가짜 백엔드 `tests/train_fakes.py`로 실제 작업 프로세스까지)
+  - [ ] 6-2. 학과 서버 첫 학습: **`docs/work/server-train.md`** 순서대로(transformers 4.46.3을 서버 numpy로 묶어 `.pylib`에 설치 → bge-reranker-v2-m3를 `DATA_ROOT/models/base/`에 받기 → GPU 점검 → 데이터셋 등록 → 시험 학습 1 에폭 · 시드 1개 → 11/30 본 학습). 서버에서 받으려면 `feature/dataset-register`가 push돼 있어야 함
   - 시험셋 없는 데이터셋(`test_set_version` null)은 `auto_pipeline=false` 학습만 받고, 자동 연결 학습 · 평가 · 등록은 거부(design-changes 9번). 거부 오류 코드는 8.4에서 고른다
   - τ_LLM 측정 · 베이스라인 ③은 Sonnet **배치 API**로(검증 480 + 시험 약 300 ≈ $5 추정). 서비스 LLM_ONLY와 같은 모델 · 프롬프트 · 설정이어야 함. 키는 `easyq-ai`를 학과 서버 `.env`에만(서비스 키와 분리)
   - Codex 검토(11/27)에서 나온 것:
@@ -184,7 +185,7 @@ A-3 검수(엄윤종) → 엄윤종 최종 데이터셋 ┐
 ## 다음 할 일
 - Claude: 단계 1 · 2 끝(PR #7 · #8), 3a 끝(PR #11). 11/27 백엔드 v1.4 반영 + Codex 전체 검토 중 작은 수정 반영(브랜치 `feature/v14-reply`): 입력 오류 601/603, `.env` 절대 경로, prod API 설명서 끔, AI Hub 행 차단 강화, 검색 개수 검사, 깨진 status.json 격리. 나머지 지적은 단계 3b · 5 · 6에 적음.
 - Codex: 대기.
-- Claude 11/28: 3b 끝 → IDF 차이 측정 끝 → 학습 코드(6-1) 끝(브랜치 `feature/dataset-register`, push 전). 다음: 일요일 학과 서버 명령(transformers 버전 고정, bge-reranker-v2-m3 내려받기 — 최의찬 승인 필요, 작은 설정 시험 학습).
+- Claude 11/28: 3b 끝 → IDF 차이 측정 끝 → 학습 코드(6-1) 끝(브랜치 `feature/dataset-register`, push 전). 일요일 학과 서버 명령은 `docs/work/server-train.md`(6-2)에 씀. 다음: `feature/dataset-register` push · dev PR(최의찬 승인 필요) → 최의찬이 서버에서 6-2 실행.
   - IDF 측정(11/28, 캐시 임베딩만, 숫자만): 전체 강의 IDF(rc-v1) vs 강의별 IDF(서비스). 검증 정답 상위 5/20 = 90.8%/98.75% vs 92.1%/98.54%, 검증 후보 20개 평균 겹침 93.3%, 어려운 오답 2,100개 중 224개(10.7%)가 바뀔 수 있음 → **차이 작음, 월요일 학습은 rc-v1 그대로.** 이후 `HybridSearcher`를 강의별 IDF로 바꾸는 것(서비스와 맞춤)과 시험셋 후보를 강의별 기준으로 만드는지 엄윤종 확인은 따로 제안.
 - 사람(최의찬): 끝 — rc-v1 zip 엄윤종 전달, slides-v4 코드 요청, 관리자 문의(답변 대기), 로컬 .env를 SQLite · ./data/local로, Gemini 키는 지금 키 · 본인 결제 하나로 개발 · 시연 모두 사용(실배포 없음, 11/26 결정), 설계 변경(design-changes.md) 팀 공유(11/26, 합의 답변 대기 — 3번은 백엔드 v1.4 임대 방식으로 바뀜). 11/27 [백엔드] v1.4 회신 · 엄윤종 PR #12 리뷰 메시지 보냄, [백엔드] 조율 메시지(서비스 우선 항목 1-1~1-4) 보냄 — `retrieval-v0.1.0` 태그 push 승인은 아직. 남음 — 단계 4 서버 올리기, AI Hub 5-2 전제 3가지 확인. (검증 480 검수는 엄윤종 단독으로 바뀜)
 
