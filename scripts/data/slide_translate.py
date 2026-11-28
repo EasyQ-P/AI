@@ -258,7 +258,7 @@ def build(train_path: Path, batch: Path, tokenizer: str) -> dict:
     return meta
 
 
-def sample(train_path: Path, batch: Path, n: int, m: int, seed: int) -> Path:
+def sample(train_path: Path, batch: Path, n: int, m: int, seed: int, include: list | None = None) -> Path:
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Font
 
@@ -268,7 +268,8 @@ def sample(train_path: Path, batch: Path, n: int, m: int, seed: int) -> Path:
     inputs = {r["evidence_id"]: r for r in read_jsonl(batch / "input.jsonl")}
     merged, _ = merge_outputs([read_jsonl(p) for p in output_files(batch) if p.exists()], list(inputs.values()))
     rng = random.Random(seed)
-    chunks = rng.sample(sorted(merged), min(n, len(merged)))
+    include = [i for i in dict.fromkeys(include or []) if i in merged]
+    chunks = rng.sample(sorted(set(merged) - set(include)), min(n, len(merged) - len(include)))
     hn = [r for r in slide_pairs(read_jsonl(train_path)) if r["is_hard_negative"] and r["evidence_id"] in merged]
     hn = rng.sample(hn, min(m, len(hn)))
     wb = Workbook()
@@ -276,6 +277,8 @@ def sample(train_path: Path, batch: Path, n: int, m: int, seed: int) -> Path:
     ws.title = "확인"
     head = ["구분", "evidence_id", "질문(어려운 오답만)", "영어 원문", "한국어 번역", "판정(O/X)", "메모"]
     ws.append(head)
+    for i in include:  # 작업자가 애매하다고 보고했거나 내용이 바뀌었을 수 있는 조각
+        ws.append(["지정", i, None, inputs[i]["evidence_text"], merged[i], None, None])
     for i in chunks:
         ws.append(["번역", i, None, inputs[i]["evidence_text"], merged[i], None, None])
     for r in hn:
@@ -291,6 +294,7 @@ def sample(train_path: Path, batch: Path, n: int, m: int, seed: int) -> Path:
     ws.freeze_panes = "D2"
     guide = wb.create_sheet("안내")
     for line in [
+        "[지정] 번역 작업자가 애매하다고 보고했거나 줄이면서 단어가 빠졌을 수 있는 조각. 기준은 [번역]과 같다.",
         "[번역] 원문과 내용이 같으면 O. 내용이 빠졌거나 덧붙었거나 뜻이 바뀌었으면 X.",
         "[어려운 오답] 번역본만 보고 질문에 답할 수 없으면 O(근거 부족 유지). 번역 때문에 답이 생겼으면 X.",
         "용어: 코드 · 함수 이름, 약어 · 기호, 고유명사, input/output만 영어(설계 3.2.2).",
@@ -320,6 +324,7 @@ def main() -> None:
         if name == "sample":
             p.add_argument("--n", type=int, default=30)
             p.add_argument("--hn", type=int, default=20)
+            p.add_argument("--include", nargs="*", default=[], help="꼭 넣을 evidence_id(작업자 보고 등)")
             p.add_argument("--seed", type=int, default=20261128)
     args = ap.parse_args()
     batch = SYNTH_DIR / args.batch
@@ -335,7 +340,7 @@ def main() -> None:
     elif args.cmd == "build":
         result = build(args.train, batch, args.tokenizer)
     else:
-        result = {"sample": str(sample(args.train, batch, args.n, args.hn, args.seed))}
+        result = {"sample": str(sample(args.train, batch, args.n, args.hn, args.seed, args.include))}
     print(json.dumps(result, ensure_ascii=False, indent=2))
     if args.cmd == "check" and not result["ok"]:
         raise SystemExit(1)
