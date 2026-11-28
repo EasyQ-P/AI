@@ -5,7 +5,8 @@
 LLM 호출은 이 스크립트 밖에서 한다(Sonnet, synth_batch.py와 같은 방식).
 
 - prepare: 학습셋에서 OCW 교안 조각(서로 다른 evidence_id)을 모아 배치 입력을 만든다.
-  input.jsonl {evidence_id, lecture_id, course_id, page_no, evidence_text, en_tokens, max_chars},
+  input.jsonl {evidence_id, lecture_id, course_id, page_no, evidence_text, en_tokens},
+  max_chars는 --max-chars를 줄 때만 붙는다(기본 없음),
   parts/in_NN.jsonl(묶음), meta.json, TASK.md. 이미 input.jsonl이 있으면 멈춘다.
 - check: output.jsonl(+ 다시 번역한 retry_out*.jsonl, 뒤 파일이 이김)을 검사한다.
   빠짐 · 중복 · 모르는 ID · 빈 번역 · 한글 없음(번역 안 됨)은 오류.
@@ -14,6 +15,8 @@ LLM 호출은 이 스크립트 밖에서 한다(Sonnet, synth_batch.py와 같은
 - build: 검사를 통과한 번역으로 한국어 교안 쌍(ko_pairs.jsonl)을 만든다. 학습셋의 OCW 교안 쌍마다
   pair_id · evidence_id 끝에 ':ko', evidence_text = 번역본, evidence_lang = ko. 나머지 필드(라벨 등)는 그대로.
   ds-v2 = (서버의) ds-v1 train.jsonl + ko_pairs.jsonl. AI Hub가 없으므로 PC에서 만들어 올린다.
+- redo: 고른 조각만 상한 없이 다시 번역할 입력(redo.jsonl)을 만든다(--ids, --reason). 출력은 retry_outN.jsonl로
+  써서 check가 앞 번역을 덮게 한다. 상한 때문에 표현을 줄였거나 규칙을 어긴 조각을 고칠 때 쓴다.
 - sample: 사람 확인표(엑셀). 무작위 조각 n개 + 어려운 오답 쌍 m개(질문 · 영어 원문 · 번역을 나란히).
   어려운 오답의 '답 없음'은 영어 원문으로 재확인한 것이라 번역본에서 답이 생기지 않았는지 본다.
 
@@ -40,8 +43,11 @@ DEFAULT_BATCH = "train-slides-ko-v1"
 SYNTH_DIR = Path("data/interim/synth")
 TOKENIZER = "BAAI/bge-reranker-v2-m3"
 MAX_TOKENS = 400  # slides-v4 · 근거 길이 통일(11-27)
-# 한국어 1토큰 ≈ 1.74~1.95자(6.0001 한국어 변환 발화 실측) → 400토큰 × 1.74 ≈ 690자, 여유를 두고 650.
-DEFAULT_MAX_CHARS = 650
+# 처음 배치는 모든 조각에 650자 상한을 줬다(한국어 1토큰 ≈ 1.74~1.95자 실측 기준). 그런데 코드 · 표 · 영어가
+# 많은 조각은 같은 400토큰이라도 글자가 훨씬 많아, 상한에 맞추느라 표현을 줄이는 일이 생겼다(11-28 train-slides-ko-v1).
+# 그래서 기본은 상한을 주지 않고(원문보다 늘이지만 않게) 400토큰 검사로만 막는다. 넘친 조각에만 그 번역의
+# 글자/토큰 비율로 계산한 상한을 붙여 다시 번역한다(check → retry.jsonl).
+DEFAULT_MAX_CHARS = None
 RETRY_TARGET_TOKENS = 380  # 다시 번역할 때 목표(400보다 조금 낮게)
 LOW_RATIO, HIGH_RATIO = 0.5, 1.6
 HANGUL_RE = re.compile(r"[가-힣]")
@@ -52,7 +58,7 @@ TASK = """# 묶음 작업 지시 ({batch}, 교안 번역)
 입력 파일 parts/in_NN.jsonl(다시 번역이면 retry.jsonl)의 각 줄(영어 교안 조각 하나)마다
 scripts/data/prompts/{prompt}.md 규칙대로 번역해 출력 한 줄을 parts/out_NN.jsonl(다시 번역이면 retry_outN.jsonl)에 쓴다.
 입력과 같은 순서, 같은 줄 수. 출력: {{"evidence_id": ..., "ko_text": ...}}
-- 각 줄의 max_chars를 넘기지 않는다. 내용을 더하거나 빼지 않는다.
+- 줄에 max_chars가 있으면 넘기지 않는다. 없으면 원문보다 늘이지만 않는다. 내용을 더하거나 빼지 않는다.
 - 코드 · 수식 · 표는 그대로 둔다. 영어 용어는 설계서 3.2.2 기준.
 """
 
@@ -97,22 +103,23 @@ def slide_pairs(train: list[dict]) -> list[dict]:
 
 # ---------------------------------------------------------------- prepare
 
-def make_inputs(train: list[dict], count, max_chars: int = DEFAULT_MAX_CHARS) -> list[dict]:
+def make_inputs(train: list[dict], count, max_chars: int | None = DEFAULT_MAX_CHARS) -> list[dict]:
     seen: dict[str, dict] = {}
     for r in slide_pairs(train):
         e = seen.get(r["evidence_id"])
         if e is None:
             seen[r["evidence_id"]] = {
                 "evidence_id": r["evidence_id"], "lecture_id": r["lecture_id"], "course_id": r["course_id"],
-                "page_no": r["page_no"], "evidence_text": r["evidence_text"],
-                "en_tokens": count(r["evidence_text"]), "max_chars": max_chars,
+                "page_no": r["page_no"], "evidence_text": r["evidence_text"], "en_tokens": count(r["evidence_text"]),
             }
+            if max_chars:
+                seen[r["evidence_id"]]["max_chars"] = max_chars
         elif e["evidence_text"] != r["evidence_text"]:
             raise ValueError(f"같은 evidence_id인데 본문이 다름: {r['evidence_id']}")
     return list(seen.values())
 
 
-def prepare(train_path: Path, batch: Path, part_size: int, max_chars: int, tokenizer: str) -> dict:
+def prepare(train_path: Path, batch: Path, part_size: int, max_chars: int | None, tokenizer: str) -> dict:
     if (batch / "input.jsonl").exists():
         raise FileExistsError(f"{batch}/input.jsonl이 이미 있음(진행 중인 배치일 수 있어 덮어쓰지 않는다)")
     train = read_jsonl(train_path)
@@ -208,6 +215,18 @@ def check(batch: Path, tokenizer: str) -> dict:
     return result
 
 
+def redo(batch: Path, ids: list[str], reason: str) -> dict:
+    inputs = {r["evidence_id"]: r for r in read_jsonl(batch / "input.jsonl")}
+    if missing := [i for i in ids if i not in inputs]:
+        raise ValueError(f"입력에 없는 ID: {missing}")
+    rows = []
+    for i in dict.fromkeys(ids):  # 순서 유지, 중복 제거
+        r = {k: v for k, v in inputs[i].items() if k != "max_chars"}
+        rows.append({**r, "retry_reason": reason})
+    write_jsonl(batch / "redo.jsonl", rows)
+    return {"redo": len(rows), "file": str(batch / "redo.jsonl")}
+
+
 # ---------------------------------------------------------------- build · sample
 
 def ko_pairs(train: list[dict], merged: dict[str, str]) -> list[dict]:
@@ -286,7 +305,7 @@ def sample(train_path: Path, batch: Path, n: int, m: int, seed: int) -> Path:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("prepare", "check", "build", "sample"):
+    for name in ("prepare", "check", "build", "sample", "redo"):
         p = sub.add_parser(name)
         p.add_argument("--batch", default=DEFAULT_BATCH, help="data/interim/synth 아래 배치 이름")
         p.add_argument("--tokenizer", default=TOKENIZER)
@@ -295,6 +314,9 @@ def main() -> None:
         if name == "prepare":
             p.add_argument("--part-size", type=int, default=50)
             p.add_argument("--max-chars", type=int, default=DEFAULT_MAX_CHARS)
+        if name == "redo":
+            p.add_argument("--ids", nargs="+", required=True)
+            p.add_argument("--reason", required=True)
         if name == "sample":
             p.add_argument("--n", type=int, default=30)
             p.add_argument("--hn", type=int, default=20)
@@ -308,6 +330,8 @@ def main() -> None:
         result = check(batch, args.tokenizer)
         result = {k: v for k, v in result.items() if k != "length_suspicious"} | {
             "length_suspicious": len(result["length_suspicious"])}
+    elif args.cmd == "redo":
+        result = redo(batch, args.ids, args.reason)
     elif args.cmd == "build":
         result = build(args.train, batch, args.tokenizer)
     else:

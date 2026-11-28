@@ -27,6 +27,7 @@ def test_make_inputs_distinct_slide_chunks():
     rows = st.make_inputs(TRAIN, count, max_chars=100)
     assert [r["evidence_id"] for r in rows] == ["D1", "D2"]
     assert rows[0]["en_tokens"] == len(TRAIN[0]["evidence_text"]) and rows[0]["max_chars"] == 100
+    assert "max_chars" not in st.make_inputs(TRAIN, count)[0]  # 기본은 상한 없음
     bad = TRAIN + [pair("x", "D1", "different text")]
     with pytest.raises(ValueError, match="본문이 다름"):
         st.make_inputs(bad, count)
@@ -96,3 +97,14 @@ def test_check_and_build_end_to_end(tmp_path, monkeypatch):
     assert built["pairs"] == 3 and built["train_rows_after_add"] == len(TRAIN) + 3
     rows = [json.loads(line) for line in open(batch / "ko_pairs.jsonl", encoding="utf-8")]
     assert rows[0]["evidence_text"] == "해시 테이블 조회"
+
+
+def test_redo_without_cap(tmp_path):
+    batch = tmp_path / "b"
+    st.write_jsonl(batch / "input.jsonl", st.make_inputs(TRAIN, count, max_chars=650))
+    res = st.redo(batch, ["D2", "D1", "D2"], "상한 때문에 줄임")
+    rows = st.read_jsonl(batch / "redo.jsonl")
+    assert res["redo"] == 2 and [r["evidence_id"] for r in rows] == ["D2", "D1"]
+    assert all("max_chars" not in r and r["retry_reason"] == "상한 때문에 줄임" for r in rows)
+    with pytest.raises(ValueError, match="입력에 없는"):
+        st.redo(batch, ["Z9"], "x")
