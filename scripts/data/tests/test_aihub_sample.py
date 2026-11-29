@@ -14,7 +14,7 @@ from aihub_sample import (
     passage_chunks,
     sentence_spans_ko,
 )
-from build_splits import TRAIN_FIELDS
+from build_splits import OPTIONAL_NULL_FIELDS, TRAIN_FIELDS
 
 
 def count(text: str) -> int:
@@ -84,7 +84,7 @@ def test_build_balanced_fields_and_deterministic():
     assert labels.count("ANSWERABLE") == 4 and labels.count("INSUFFICIENT_EVIDENCE") == 4
     assert not report["shortfall"]
     for p in pairs:
-        assert set(TRAIN_FIELDS) <= set(p)
+        assert set(TRAIN_FIELDS) - set(OPTIONAL_NULL_FIELDS) <= set(p)  # label_reviewer는 합칠 때 null
         assert p["source"] == "AIHUB" and p["contains_aihub"] is True and p["split"] == "TRAIN"
         assert p["label_source"] == "PUBLIC" and p["target"] == (p["label"] == "ANSWERABLE")
         assert p["evidence_id"] == p["pair_id"].replace("aihub:", "aihub-") + "-1"

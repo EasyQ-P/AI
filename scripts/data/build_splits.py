@@ -34,12 +34,14 @@ import sys
 from collections import Counter
 from pathlib import Path
 
+# 설계 3.3.3 표 3.9 순서. label_reviewer1 · 2는 시험셋에만 채우지만 학습 행에도 키(null)는 둔다(7.4.2 등록 검사).
 TRAIN_FIELDS = [
     "pair_id", "course_id", "lecture_id", "question_text", "evidence_text", "evidence_type", "evidence_id",
-    "page_no", "start_ms", "end_ms", "label", "target", "label_source", "source", "question_source",
-    "gen_method", "is_hard_negative", "contains_aihub", "split", "dataset_version", "question_lang",
-    "evidence_lang", "question_type", "has_english_term",
+    "page_no", "start_ms", "end_ms", "label", "target", "label_source", "label_reviewer1", "label_reviewer2",
+    "source", "question_source", "gen_method", "is_hard_negative", "contains_aihub", "split", "dataset_version",
+    "question_lang", "evidence_lang", "question_type", "has_english_term",
 ]
+OPTIONAL_NULL_FIELDS = ("label_reviewer1", "label_reviewer2")  # 입력 쌍에 없으면 null
 
 
 def read_jsonl(path: Path) -> list[dict]:
@@ -74,10 +76,10 @@ def trim(pairs: list[dict], counts: dict, seed: int) -> list[dict]:
 
 
 def to_train(p: dict) -> dict:
-    missing = [f for f in TRAIN_FIELDS if f not in p]
+    missing = [f for f in TRAIN_FIELDS if f not in p and f not in OPTIONAL_NULL_FIELDS]
     if missing:
         raise ValueError(f"{p.get('pair_id')}: 학습 필드 없음 {missing}")
-    return {f: p[f] for f in TRAIN_FIELDS}
+    return {f: p.get(f) for f in TRAIN_FIELDS}
 
 
 def to_eval(p: dict) -> dict:
