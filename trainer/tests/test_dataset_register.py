@@ -436,3 +436,53 @@ def test_dataset_version_field_does_not_change_content_hash(api, data_settings):
     second_data = register(client, second).json()["data"]
 
     assert second_data["validation_set_version"] == first_data["validation_set_version"]
+
+
+def public_row(source: str) -> dict:
+    row = train_row()
+    row.update(pair_id=f"{source.lower()}-1", source=source, question_source="PUBLIC", gen_method="PUBLIC",
+               label_source="PUBLIC", contains_aihub=source == "AIHUB")
+    for name in dataset_module.PUBLIC_NULLABLE_FIELDS:
+        row[name] = None
+    return row
+
+
+@pytest.mark.parametrize("source", ["SQUAD", "AIHUB"])
+def test_public_train_rows_may_leave_course_and_analysis_fields_null(api, data_settings, source):
+    client, factory = api
+    source_dir = make_source(data_settings.data_root)
+    write_jsonl(source_dir / "train.jsonl", [train_row(), public_row(source)])
+
+    response = register(client, source_dir)
+
+    assert response.status_code == 200, response.json()
+    data = response.json()["data"]
+    with factory() as session:
+        dataset = session.get(RegDataset, data["dataset_version"])
+        assert dataset.courses_by_split["TRAIN"] == ["TRAIN_COURSE"]
+        assert dataset.contains_aihub is (source == "AIHUB")
+
+
+@pytest.mark.parametrize("field", list(dataset_module.PUBLIC_NULLABLE_FIELDS))
+def test_mit_ocw_train_row_still_needs_course_and_analysis_fields(api, data_settings, field):
+    client, _ = api
+    source_dir = make_source(data_settings.data_root)
+    row = train_row()
+    row[field] = None
+    write_jsonl(source_dir / "train.jsonl", [row])
+
+    response = register(client, source_dir)
+
+    assert response.json()["result_code"] == 601
+    reasons = [error["reason"] for error in response.json()["data"]["errors"]]
+    assert any(field in reason for reason in reasons)
+
+
+def test_public_row_with_wrong_non_null_value_is_601(api, data_settings):
+    client, _ = api
+    source_dir = make_source(data_settings.data_root)
+    row = public_row("SQUAD")
+    row["question_type"] = "없는유형"
+    write_jsonl(source_dir / "train.jsonl", [train_row(), row])
+
+    assert register(client, source_dir).json()["result_code"] == 601
