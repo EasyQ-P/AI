@@ -10,6 +10,7 @@
   죽이지 않는다. 다시 켜면 살아 있는 작업은 이어서 지켜보고, 사라진 작업은 FAILED로 정리한다.
 """
 
+import importlib
 import json
 import logging
 import os
@@ -38,7 +39,13 @@ ACTIVE_STATUSES = ("QUEUED", "RUNNING")
 FAULT_CODES = {"collect": Code.COLLECTION_FAILED, "train": Code.TRAIN_FAILED,
                "eval": Code.EVAL_FAILED, "export": Code.EXPORT_FAILED}
 # 작업 종류 → 핸들러("모듈:함수"). 학습 · 변환 · 평가 · 수집 모듈을 만들면 여기에 넣는다.
-DEFAULT_HANDLERS: dict = {"train": "modules.train.job:run_train_job"}
+DEFAULT_HANDLERS: dict = {
+    "train": "modules.train.job:run_train_job",
+    "export": "modules.export.job:run_export_job",
+    "eval": "modules.evaluate.job:run_eval_job",
+}
+# 작업이 SUCCEEDED로 끝나면 API 프로세스에서 결과를 다른 레지스트리 표로 옮긴다(작업 프로세스는 DB에 쓰지 않는다)
+DEFAULT_FINALIZERS: dict = {"eval": "app.jobs.finalize:finalize_evaluation"}
 TRAINER_DIR = Path(__file__).resolve().parents[2]
 
 
@@ -63,7 +70,7 @@ class JobRunner:
     def __init__(self, session_factory: sessionmaker, jobs_root: Path, log_dir: Path,
                  handlers: Optional[Mapping[str, str]] = None, gpu_device: str = "0",
                  python: str = sys.executable, poll_seconds: float = 2.0,
-                 alive: Callable[[int], bool] = pid_alive):
+                 alive: Callable[[int], bool] = pid_alive, finalizers: Optional[Mapping[str, str]] = None):
         self.session_factory = session_factory
         self.jobs_root = jobs_root
         self.log_dir = log_dir
@@ -72,6 +79,7 @@ class JobRunner:
         self.python = python
         self.poll_seconds = poll_seconds
         self.alive = alive
+        self.finalizers = dict(DEFAULT_FINALIZERS if finalizers is None else finalizers)
         self._procs: dict[str, subprocess.Popen] = {}
         self._lock = threading.RLock()
         self._stop = threading.Event()
@@ -79,8 +87,12 @@ class JobRunner:
 
     # ---- 제출 · 중단 ----------------------------------------------------------------
 
-    def submit(self, job_type: str, payload: dict, request_id: Optional[str] = None) -> str:
-        """작업을 QUEUED로 넣고 프로세스를 띄운 뒤 job_id를 돌려준다. 같은 request_id면 기존 job_id(7.4.7)."""
+    def submit(self, job_type: str, payload: dict, request_id: Optional[str] = None,
+               on_create: Optional[Callable[[Session, str], None]] = None) -> str:
+        """작업을 QUEUED로 넣고 프로세스를 띄운 뒤 job_id를 돌려준다. 같은 request_id면 기존 job_id(7.4.7).
+
+        on_create(session, job_id): 작업 행과 같은 트랜잭션에서 딸린 행(예: reg_evaluations)을 만든다.
+        """
         with self._lock, self.session_factory() as session:
             if request_id is not None:
                 existing = session.scalar(select(RegJob).where(RegJob.request_id == request_id))
@@ -97,6 +109,9 @@ class JobRunner:
             job_id = self._next_job_id(session, job_type)
             session.add(RegJob(job_id=job_id, type=job_type, request_id=request_id, status="QUEUED",
                                config=payload.get("config")))
+            if on_create is not None:
+                session.flush()
+                on_create(session, job_id)
             session.commit()
 
             job_dir = self.jobs_root / job_id
@@ -169,6 +184,15 @@ class JobRunner:
         job.finished_at = utcnow()
         if final == "SUCCEEDED":
             job.progress = 1.0
+            finalizer = self.finalizers.get(job.type)
+            if finalizer is not None:
+                try:
+                    module_name, _, attr = finalizer.partition(":")
+                    getattr(importlib.import_module(module_name), attr)(session, job)
+                except Exception as exc:  # 결과를 옮기지 못하면 실패로 남긴다(조용히 넘기지 않는다)
+                    logger.exception("finalize failed: %s", job.job_id)
+                    final, error = "FAILED", f"finalize failed: {type(exc).__name__}"
+                    job.status = final
         if final == "FAILED":
             code = int(FAULT_CODES.get(job.type, Code.INTERNAL))
             session.flush()
@@ -269,9 +293,10 @@ def get_runner() -> JobRunner:
     return _runner
 
 
-def submit_job(job_type: JobType, payload: dict, request_id: Optional[str] = None) -> str:
+def submit_job(job_type: JobType, payload: dict, request_id: Optional[str] = None,
+               on_create: Optional[Callable[[Session, str], None]] = None) -> str:
     """작업을 reg_jobs에 QUEUED로 넣고 job_id를 돌려준다. 같은 request_id면 기존 job_id (7.4.7)."""
-    return get_runner().submit(job_type, payload, request_id)
+    return get_runner().submit(job_type, payload, request_id, on_create)
 
 
 def cancel_job(job_id: str) -> str:

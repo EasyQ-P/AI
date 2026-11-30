@@ -36,6 +36,8 @@ def factory(tmp_path: Path):
 
 
 def make_runner(factory, tmp_path: Path, handlers=None, **kwargs) -> JobRunner:
+    # 실행기 자체(동기화 · 중단 · 재시작)만 본다. 결과 옮기기(finalize)는 test_export_eval.py에서 본다
+    kwargs.setdefault("finalizers", {})
     return JobRunner(factory, tmp_path / "jobs", tmp_path / "logs",
                      handlers=HANDLERS if handlers is None else handlers, **kwargs)
 
