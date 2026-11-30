@@ -97,6 +97,7 @@
     - GPU 공용 파일 잠금 `app/core/gpu_lock.py`(`{DATA_ROOT}/locks/gpu.lock`): 작업 프로세스는 작업 내내, 추론 프로세스는 모델이 올라가 있는 동안 잡는다 → 강연 중 학습 시작 609 · 학습 중 적재 609 (Codex 11/27 C1 해결)
     - 노트북 GPU: 작은 모델로 적재 · 점검 · 후보 20개 판정 4~6 ms. **bge 실제 지연은 학과 서버에서 측정**
     - 지금은 정식 배포(reg_deployments CUSTOM)만 서빙 대상 → 시험셋 전에는 5-B 시험 서빙이 필요
+    - Codex 구현 검토(11/30) 반영: 적재 스레드가 끝나고 GPU 메모리를 비운 뒤에만 잠금 해제 · 교체 중 원래 버전으로 돌아오면 진행 중 교체 취소 · 판정 · 선택은 반올림 전 점수로. 고려할 것(안 고침): 작업 제출의 잠금 확인과 작업 프로세스의 잠금 획득 사이에 keepalive가 끼면 202 뒤 작업이 "GPU busy"로 FAILED(GPU 중복 사용은 막힘, 강연 시작과 학습 제출이 겹칠 때만)
   - [ ] 5-B. 시험 서빙(사용자 11/30 결정 A): AI 담당자가 변환본(export-NNNN)을 검증셋 평가 τ로 켜고 끄기. 팀 시험 · 시연용(실사용자 없음). design-changes 16번 먼저, singleton 테이블
   - 백엔드에 알릴 것: ① worker `judge()`가 HTTP 503 본문을 읽지 못해 611이 ERROR로 기록됨(`urllib.error.HTTPError` 본문 파싱, 공용 `TrainerClient`처럼) ② worker가 쓰는 `retrieval` 고정 커밋을 학습과 같은 버전으로
   - 백엔드 v1.4 요청(11/27 수락, design-changes 3번): R1 `POST /judge-model/keepalive` → `{loaded, loading, expires_at}`(워커가 LIVE 강의가 있는 동안 1분마다, 마지막 요청 5분 뒤 해제, GPU 작업 중이면 609) · R2 `/health`에 `model_loaded`(**11/27 반영**, `status`는 미적재여도 `ok`) · R3 7.4.26은 적재 안 됐으면 바로 611

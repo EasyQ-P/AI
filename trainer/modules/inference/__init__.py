@@ -88,13 +88,14 @@ class JudgeEngine:
         self._generation = 0                # 적재 시작 · 내림마다 올림. 늦게 끝난 이전 적재가 최신 상태를 덮지 않게
         self._lease_until = 0.0
         self._last_error: Optional[dict] = None
+        self._loaders = 0                   # 실행 중인 적재 스레드 수. 0이 되고 모델도 없을 때만 GPU 잠금을 놓는다
 
     # ---- 적재 (T-13) ------------------------------------------------------------------
 
     def load_model(self, target: Target) -> dict:
         """keepalive: 임대를 연장하고, 목표 버전이 없으면 백그라운드로 올린다. 멱등. 다른 쪽이 GPU를 쓰면 GpuBusy."""
         with self._state:
-            if self._loaded is None and self._loading is None and not self._acquire_gpu(target):
+            if not self._holds_gpu() and not self.gpu_lock.try_acquire(f"inference:{target.model_version}"):
                 raise GpuBusy(self.gpu_lock.holder() or "unknown")
             self._lease_until = self.clock() + self.lease_seconds
             loaded = self._loaded
@@ -102,56 +103,67 @@ class JudgeEngine:
                     and loaded.target.model_dir == target.model_dir:
                 if loaded.target.threshold != target.threshold:
                     self._loaded = _Loaded(target, loaded.scorer)   # τ만 바뀜(같은 패키지)
+                if self._loading is not None:
+                    self._generation += 1       # 진행 중이던 다른 버전 교체를 취소(그 적재는 끝나면 버린다)
+                    self._loading = None
             elif self._loading != target:
                 self._generation += 1
                 self._loading = target
+                self._loaders += 1
                 threading.Thread(target=self._load, args=(target, self._generation), daemon=True,
                                  name=f"load-{target.model_version}").start()
             return self._status_locked()
 
-    def _acquire_gpu(self, target: Target) -> bool:
-        return self.gpu_lock.try_acquire(f"inference:{target.model_version}")
+    def _holds_gpu(self) -> bool:
+        return self._loaded is not None or self._loaders > 0
+
+    def _release_gpu_if_idle(self) -> None:
+        """_state를 잡은 채로 부른다. 올라간 모델도 실행 중인 적재도 없으면 GPU 잠금을 놓는다."""
+        if not self._holds_gpu():
+            self.gpu_lock.release()
 
     def _load(self, target: Target, generation: int) -> None:
         scorer: Optional[Scorer] = None
+        error: Optional[Exception] = None
         try:
             scorer = self.factory.open(Path(target.model_dir), "fp16")
             scores = scorer.score(CHECK_ITEMS)
             if len(scores) != len(CHECK_ITEMS) or not all(isinstance(s, float) and math.isfinite(s) for s in scores):
                 raise ValueError("check questions did not return finite scores")
         except Exception as exc:  # noqa: BLE001 — 어떤 실패든 기존 모델을 유지하고 사유를 남긴다
+            error = exc
             if scorer is not None:
                 scorer.close()
-            with self._state:
-                if generation == self._generation:
-                    self._loading = None
-                    self._last_error = {"error_id": uuid.uuid4().hex[:12], "target_version": target.model_version,
-                                        "message": f"{type(exc).__name__}: {str(exc)[:200]}",
-                                        "occurred_at": _utc_iso(self.wall())}
-                    if self._loaded is None:
-                        self.gpu_lock.release()
-            return
+                scorer = None
 
         with self._scoring, self._state:
             current = generation == self._generation and self.clock() < self._lease_until
-            if not current:
+            if error is not None:
+                if generation == self._generation:
+                    self._loading = None
+                    self._last_error = {"error_id": uuid.uuid4().hex[:12], "target_version": target.model_version,
+                                        "message": f"{type(error).__name__}: {str(error)[:200]}",
+                                        "occurred_at": _utc_iso(self.wall())}
+            elif not current:
                 scorer.close()          # 그사이 다른 목표가 왔거나 임대가 끝났다
-                return
-            old, self._loaded, self._loading = self._loaded, _Loaded(target, scorer), None
-            self._last_error = None
-        if old is not None:
-            old.scorer.close()
+            else:
+                old, self._loaded, self._loading = self._loaded, _Loaded(target, scorer), None
+                self._last_error = None
+                if old is not None:
+                    old.scorer.close()  # 채점 잠금 안에서 닫는다(진행 중 채점과 겹치지 않게)
+            self._loaders -= 1
+            self._release_gpu_if_idle()   # GPU 메모리를 비운 뒤에만 잠금을 놓는다
 
     def expire(self) -> bool:
-        """임대가 끝났으면 내리고 GPU 잠금을 놓는다. 감시 스레드가 주기적으로 부른다. 내렸으면 True."""
+        """임대가 끝났으면 내린다. 실행 중인 적재가 있으면 그 스레드가 끝날 때 잠금을 놓는다. 내렸으면 True."""
         with self._scoring, self._state:
             if self._lease_until > self.clock() or (self._loaded is None and self._loading is None):
                 return False
             old, self._loaded, self._loading = self._loaded, None, None
             self._generation += 1
-            self.gpu_lock.release()
-        if old is not None:
-            old.scorer.close()
+            if old is not None:
+                old.scorer.close()      # GPU 메모리를 먼저 비우고 나서 잠금을 놓는다
+            self._release_gpu_if_idle()
         return True
 
     def shutdown(self) -> None:
@@ -163,8 +175,8 @@ class JudgeEngine:
 
     def score(self, question: str, evidences: list, wait_seconds: float = 0.0) -> tuple:
         """질문 + 근거 목록 → (적재된 Target, 근거별 점수). 미적재이거나 채점이 밀려 있으면 NotReady."""
-        if not self._scoring.acquire(timeout=max(wait_seconds, 0.0)) if wait_seconds > 0 else \
-                not self._scoring.acquire(blocking=False):
+        got = self._scoring.acquire(timeout=wait_seconds) if wait_seconds > 0 else self._scoring.acquire(blocking=False)
+        if not got:
             raise NotReady("scorer busy")
         try:
             with self._state:
@@ -177,20 +189,20 @@ class JudgeEngine:
         return loaded.target, [sigmoid(v) for v in logits]
 
     def judge(self, question: str, candidates: list, top_k: int = 5, wait_seconds: float = 0.0) -> dict:
-        """7.4.26 판정. candidates: [{"evidence_id", "text"}] (1~20개, evidence_id 중복 없음은 API가 검사)."""
+        """7.4.26 판정. candidates: [{"evidence_id", "text"}] (1~20개, evidence_id 중복 없음은 API가 검사).
+        판정 · 선택은 반올림 전 점수로 하고, 응답의 점수만 소수 6자리로 보인다."""
         started = time.perf_counter()
         target, scores = self.score(question, [c["text"] for c in candidates], wait_seconds)
-        ranked = sorted(({"evidence_id": c["evidence_id"], "score": round(s, 6)} for c, s in zip(candidates, scores)),
-                        key=lambda r: -r["score"])
-        max_score = ranked[0]["score"]
+        order = sorted(range(len(candidates)), key=lambda i: -scores[i])
         tau = target.threshold
+        max_score = scores[order[0]]
         return {
             "model_version": target.model_version,
             "threshold": tau,
             "decision": "ANSWER" if max_score >= tau else "ESCALATE",
-            "max_score": max_score,
-            "ranked": ranked,
-            "selected": [r["evidence_id"] for r in ranked if r["score"] >= tau][:top_k],
+            "max_score": round(max_score, 6),
+            "ranked": [{"evidence_id": candidates[i]["evidence_id"], "score": round(scores[i], 6)} for i in order],
+            "selected": [candidates[i]["evidence_id"] for i in order if scores[i] >= tau][:top_k],
             "latency_ms": int((time.perf_counter() - started) * 1000),
         }
 

@@ -221,11 +221,34 @@ def test_lease_ending_during_load_discards_new_model(engine):
     factory.gate["judge-v1"] = threading.Event()
     eng.load_model(target("judge-v1"))
     clock.now += 301
-    assert eng.expire() is True and lock.owner is None
+    assert eng.expire() is True
+    assert lock.owner == "inference:judge-v1"       # 적재 스레드가 아직 GPU를 쓰므로 잠금을 놓지 않는다
     factory.gate["judge-v1"].set()
-    wait_for(lambda: len(factory.opened) == 1)
-    time.sleep(0.05)
+    wait_for(lambda: lock.owner is None)             # 적재가 끝나 버려진 뒤에 놓는다
     assert factory.opened[0].closed and eng.status()["loaded"] is False
+
+
+def test_returning_to_current_version_cancels_pending_swap(engine):
+    eng, factory, lock, _ = engine
+    eng.load_model(target("judge-v1"))
+    wait_for(lambda: eng.status()["loaded"])
+    factory.gate["judge-v2"] = threading.Event()
+    eng.load_model(target("judge-v2"))
+    status = eng.load_model(target("judge-v1"))     # 롤백: 다시 v1
+    assert status["loading"] is False and status["model_version"] == "judge-v1"
+    factory.gate["judge-v2"].set()
+    wait_for(lambda: len(factory.opened) == 2)
+    wait_for(lambda: factory.opened[1].closed)
+    assert eng.status()["model_version"] == "judge-v1" and lock.owner == "inference:judge-v1"
+
+
+def test_decision_uses_unrounded_score(engine):
+    eng, factory, _, _ = engine
+    factory.logits["[edge]"] = -2e-6                 # 시그모이드 0.4999995 → 반올림하면 0.5
+    eng.load_model(target("judge-v1", tau=0.5))
+    wait_for(lambda: eng.status()["loaded"])
+    result = eng.judge("q", [{"evidence_id": "e", "text": "[edge]"}])
+    assert result["max_score"] == 0.5 and result["decision"] == "ESCALATE" and result["selected"] == []
 
 
 def test_busy_scorer_answers_not_ready_without_waiting(engine):
