@@ -174,7 +174,8 @@ class RegEvaluation(Base):
     target: Mapped[dict] = mapped_column(JsonType, nullable=False)
     dataset_version: Mapped[str] = mapped_column(ForeignKey("reg_datasets.dataset_version"), nullable=False)
     validation_set_version: Mapped[str] = mapped_column(String(20), nullable=False)
-    test_set_version: Mapped[str] = mapped_column(ForeignKey("reg_test_sets.test_set_version"), nullable=False)
+    # 검증셋만 평가했으면 null(design-changes 15번). 이 평가로는 등록하지 않는다
+    test_set_version: Mapped[Optional[str]] = mapped_column(ForeignKey("reg_test_sets.test_set_version"))
     retrieval_config_version: Mapped[str] = mapped_column(String(20), nullable=False)
     threshold: Mapped[Optional[float]] = mapped_column(Float)
     metrics: Mapped[Optional[dict]] = mapped_column(JsonType)
