@@ -97,7 +97,7 @@
   - [x] 6-1. 학습 코드(11/28, 브랜치 `feature/dataset-register`, Claude): `modules/train`
     - `pairs.py` `build_pairs`(어려운 오답은 `pair_id` 끝 `:hn{순위}`로 순위 판단, `hard_negatives`개까지, `pos_weight` = 음성/양성 쌍) · `build_eval_questions`(정답 근거가 후보에 없는 답변 가능 질문 제외)
     - `loop.py` `train`: 시드마다 에폭 → 검증 질문 단위 AUC(후보 최고 로짓) → patience 조기 종료(**0이면 끝까지**) → 시드별 최고 에폭 저장 → 최고 시드를 `{DATA_ROOT}/checkpoints/{job_id}/checkpoint/`(+ `train_meta.json`)로, 나머지 시드 폴더 삭제. **valid_loss는 질문 단위 BCE**(설계에 정의 없음, AUC와 같은 단위로)
-    - `torch_backend.py`: AutoModelForSequenceClassification(num_labels=1), only_second 자르기 · dynamic padding, BCEWithLogits(pos_weight), AdamW(bias · LayerNorm 제외 decay), 선형 warmup, CUDA면 fp16 autocast + GradScaler, fp32 저장. **torch가 로컬 · CI에 없어 이 파일은 시험 안 됨 → 학과 서버에서 작은 설정(epochs 1, seeds [42])으로 먼저 확인**
+    - `torch_backend.py`: AutoModelForSequenceClassification(num_labels=1), only_second 자르기 · dynamic padding, BCEWithLogits(pos_weight), AdamW(bias · LayerNorm 제외 decay), 선형 warmup, CUDA면 fp16 autocast + GradScaler, fp32 저장. CI에는 torch가 없어 시험 안 됨 → 11/30 노트북 GPU에서 확인(아래 6-4)
     - `job.py` `run_train_job`(작업 실행기 `DEFAULT_HANDLERS["train"]`), `config.py` 기본값 · 범위
     - API: 7.4.7(202, request_id 멱등, 데이터셋 없음 613 · ARCHIVED 603 · 범위 밖 603 · init_from은 DATA_ROOT 안 폴더만, **auto_pipeline=true는 시험셋 없으면 603, 있으면 600 미구현**) · 7.4.8(`metrics` · `deployable`은 result에서, `error_code`는 fault 코드) · 7.4.9(**중단 접수만 하고 CANCELLED 응답**, 실제 상태는 7.4.8 — C10 이렇게 정함) · 7.4.10 · 7.4.11(보낸 키만 바꿈, 이력 행 보존)
     - 테스트: `test_train_module.py` · `test_train_api.py`(가짜 백엔드 `tests/train_fakes.py`로 실제 작업 프로세스까지)
@@ -109,8 +109,13 @@
     - API: 7.4.15 `POST /export-jobs`(끝난 학습 작업만, 아니면 613) · 7.4.12 `POST /evaluations`(export 대상만, `model_version`은 600, **검증셋만 → `test_set_version` null, design-changes 15번**, 등록은 시험셋 평가가 있어야) · 7.4.13 `GET /evaluations/{id}`(실패면 607, 시험셋 지표 · 베이스라인 칸은 null)
     - 작업 실행기: `on_create`(작업 행과 같은 트랜잭션에서 `reg_evaluations` 행) · finalizer(SUCCEEDED 결과를 API 프로세스가 `reg_evaluations`로 옮김, 실패하면 FAILED) → Codex C2의 평가 부분 해결
     - 마이그레이션 `c3a91e5f0b27`: `reg_evaluations.test_set_version` null 허용
-    - **torch 부분(`export/torch_backend.py` · `torch_scorer.py`)은 torch가 없어 시험 안 됨** → 학과 서버 시험 학습 뒤 작은 변환 · 평가로 먼저 확인
+    - torch 부분(`export/torch_backend.py` · `torch_scorer.py`)은 CI에서 시험 안 됨 → 11/30 노트북 GPU에서 확인(아래 6-4)
     - 남은 것(시험셋 나온 뒤, C): 시험셋 지표 + 95% CI, 베이스라인 3종, 7.4.14 비교, 7.4.16 등록, `auto_pipeline=true`, 추론 서버(:8001)
+  - [x] 6-4. 노트북 GPU로 torch 코드 확인(11/30, 브랜치 `feature/torch-gpu-check`, Claude): `trainer/tests/test_torch_gpu.py`
+    - 환경: RTX 4050 Laptop 6GB, Python 3.9 + torch 2.1.2+cu121 + transformers 4.46.3 + numpy 1.26.4(서버와 같은 조합). 가상환경은 레포 밖 임시 폴더(SQLAlchemy의 greenlet은 3.9용 바이너리가 있는 `<3.2`)
+    - 모델은 내려받지 않고 작은 XLM-RoBERTa(무작위, 단어 단위 토크나이저)를 테스트가 직접 만듦 → API로 학습(fp16 autocast · GradScaler, 2에폭) → fp16 변환 · 지연 p95 → 검증셋 평가까지 실제 작업 프로세스로 통과. 체크포인트 fp32 · 변환본 fp16 저장, fp32 · fp16 점수 차 < 0.05, 600단어 근거 자르기 확인
+    - CUDA 없는 곳(CI · 로컬 기본 venv)에서는 건너뜀. 학과 서버에서도 `pytest trainer/tests/test_torch_gpu.py`로 같은 확인 가능
+    - 확인 못 한 것: bge-reranker-v2-m3 실제 메모리 · 속도, 서버 `.pylib` 설치 경로
   - 시험셋 없는 데이터셋(`test_set_version` null)은 `auto_pipeline=false` 학습만 받고, 자동 연결 학습 · 평가 · 등록은 거부(design-changes 9번). 거부 오류 코드는 8.4에서 고른다
   - τ_LLM 측정 · 베이스라인 ③은 Sonnet **배치 API**로(검증 480 + 시험 약 300 ≈ $5 추정). 서비스 LLM_ONLY와 같은 모델 · 프롬프트 · 설정이어야 함. 키는 `easyq-ai`를 학과 서버 `.env`에만(서비스 키와 분리)
   - Codex 검토(11/27)에서 나온 것:
