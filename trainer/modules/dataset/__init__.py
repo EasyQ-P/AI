@@ -98,6 +98,10 @@ CANDIDATE_FIELDS = (
     "rank",
 )
 EVAL_CHUNK_FIELDS = ("lecture_id", "source_key", "page_no", "chunk_index", "text")
+# 공개 데이터(SQuAD · AI Hub) 학습 행은 강좌 · 강의 · 분석 필드가 원래 없다 → null 허용(design-changes 13번).
+# 학습은 question_text · evidence_text · target만 읽고, 공개 데이터는 학습셋에만 있어 분할 · 분석에도 쓰이지 않는다.
+PUBLIC_TRAIN_SOURCES = ("SQUAD", "AIHUB")
+PUBLIC_NULLABLE_FIELDS = ("course_id", "lecture_id", "question_type", "has_english_term")
 MATCH_CRITERIA = {"shingle_words": 5, "chunk_match_ratio": 0.8, "lecture_flag_ratio": 0.3}
 
 
@@ -229,10 +233,17 @@ def _missing_fields(row: dict[str, Any], required: Sequence[str]) -> list[str]:
     return [name for name in required if name not in row]
 
 
-def _validate_common_fields(row: dict[str, Any], file_name: str, line: int, report: ValidationReport) -> None:
+def _validate_common_fields(
+    row: dict[str, Any], file_name: str, line: int, report: ValidationReport, nullable: Sequence[str] = ()
+) -> None:
+    """nullable에 든 필드는 값이 null이면 검사하지 않는다(공개 데이터 학습 행)."""
+
+    def skip(name: str) -> bool:
+        return name in nullable and row.get(name) is None
+
     string_fields = ("course_id", "lecture_id", "question_text", "dataset_version")
     for name in string_fields:
-        if not _is_string(row.get(name)):
+        if not skip(name) and not _is_string(row.get(name)):
             _add_error(report, file_name, line, f"{name} must be a non-empty string")
     if row.get("label") not in LABELS:
         _add_error(report, file_name, line, "label is invalid")
@@ -241,9 +252,9 @@ def _validate_common_fields(row: dict[str, Any], file_name: str, line: int, repo
         _add_error(report, file_name, line, "target does not match label")
     if row.get("question_lang") not in LANGUAGES:
         _add_error(report, file_name, line, "question_lang is invalid")
-    if row.get("question_type") not in QUESTION_TYPES:
+    if not skip("question_type") and row.get("question_type") not in QUESTION_TYPES:
         _add_error(report, file_name, line, "question_type is invalid")
-    if not _is_bool(row.get("has_english_term")):
+    if not skip("has_english_term") and not _is_bool(row.get("has_english_term")):
         _add_error(report, file_name, line, "has_english_term must be boolean")
 
 
@@ -256,7 +267,8 @@ def _validate_train_row(row: Any, line: int, report: ValidationReport) -> bool:
     if missing:
         _add_error(report, file_name, line, f"missing required fields: {', '.join(missing)}")
         return False
-    _validate_common_fields(row, file_name, line, report)
+    nullable = PUBLIC_NULLABLE_FIELDS if row.get("source") in PUBLIC_TRAIN_SOURCES else ()
+    _validate_common_fields(row, file_name, line, report, nullable)
     for name in ("pair_id", "evidence_text", "evidence_id"):
         if not _is_string(row.get(name)):
             _add_error(report, file_name, line, f"{name} must be a non-empty string")
