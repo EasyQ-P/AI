@@ -90,6 +90,15 @@
 - [ ] 4. 학과 서버 1차 올리기: `docs/work/server-setup.md`(`pip --target`, API 실행, SSH 터널 확인) (최의찬 + Claude, 바로 시작 가능)
   - 서버 확인(11/27): Python 3.9.21 · torch 2.1.2+cu121 · CUDA 사용 가능 · pip 25.3 · GPU RTX 4500 Ada 24 GB × 2(둘 다 거의 비어 있음) · `/home` 여유 5.4 TB · **외부 인터넷 됨**(huggingface.co 응답 200 → 모델을 서버에서 바로 내려받을 수 있음). transformers는 Python 3.9 · torch 2.1.2와 맞는 버전으로 고정 필요(단계 6 전에 확인)
 - [ ] 5. 판정 추론 서버(:8001): 사전학습 bge-reranker fp16, 적재 임대(lease) 방식, 800 ms 측정 (Claude, 4 · 관리자 · 팀 답변 후)
+  - [x] 5-A. 추론 핵심(11/30, 브랜치 `feature/inference-core`, Claude + GPU 잠금 Codex): 
+    - `modules/inference.JudgeEngine`: keepalive마다 임대 5분 연장 · 없으면 백그라운드 적재 · 만료되면 내림. 다른 버전은 기존 모델로 판정을 이어가며 나란히 올려 시험 질문 5건 점검 뒤 교체(실패 시 기존 유지 · 605 한 번 기록), 세대 번호로 늦은 적재 무시, 채점은 한 번에 한 배치(밀리면 최대 0.3초만 기다리고 611)
+    - 8001 `app/inference_main`: `/internal/keepalive` · `/internal/score` · `/internal/health`(X-API-Key 필요 — 서버를 다른 사용자와 같이 씀), 8000 → 8001은 `app/serving.InferenceClient`(urllib, 짧은 제한 시간)
+    - API: `POST /judge-model/keepalive`(R1, 서빙 설정 없음 · LLM_ONLY면 200 `{loaded:false, loading:false, expires_at:null}`, GPU 작업 중 미적재면 609, 8001 응답 없으면 600) · `POST /judgments`(7.4.26, 요청 시각부터 800 ms − 0.1초 예산, 판정 불가는 611 **HTTP 503**(백엔드 mock과 같게), evidence_id 중복 · 후보 0개/21개 · 종류 오류는 603) · `GET /health`(model_loaded는 8001에 0.3초로 물어 서빙 버전과 같을 때만 true)
+    - GPU 공용 파일 잠금 `app/core/gpu_lock.py`(`{DATA_ROOT}/locks/gpu.lock`): 작업 프로세스는 작업 내내, 추론 프로세스는 모델이 올라가 있는 동안 잡는다 → 강연 중 학습 시작 609 · 학습 중 적재 609 (Codex 11/27 C1 해결)
+    - 노트북 GPU: 작은 모델로 적재 · 점검 · 후보 20개 판정 4~6 ms. **bge 실제 지연은 학과 서버에서 측정**
+    - 지금은 정식 배포(reg_deployments CUSTOM)만 서빙 대상 → 시험셋 전에는 5-B 시험 서빙이 필요
+  - [ ] 5-B. 시험 서빙(사용자 11/30 결정 A): AI 담당자가 변환본(export-NNNN)을 검증셋 평가 τ로 켜고 끄기. 팀 시험 · 시연용(실사용자 없음). design-changes 16번 먼저, singleton 테이블
+  - 백엔드에 알릴 것: ① worker `judge()`가 HTTP 503 본문을 읽지 못해 611이 ERROR로 기록됨(`urllib.error.HTTPError` 본문 파싱, 공용 `TrainerClient`처럼) ② worker가 쓰는 `retrieval` 고정 커밋을 학습과 같은 버전으로
   - 백엔드 v1.4 요청(11/27 수락, design-changes 3번): R1 `POST /judge-model/keepalive` → `{loaded, loading, expires_at}`(워커가 LIVE 강의가 있는 동안 1분마다, 마지막 요청 5분 뒤 해제, GPU 작업 중이면 609) · R2 `/health`에 `model_loaded`(**11/27 반영**, `status`는 미적재여도 `ok`) · R3 7.4.26은 적재 안 됐으면 바로 611
   - Codex 검토(11/27): A1 `/health`의 `model_loaded`는 지금 API 프로세스(8000) 자기 메모리를 본다 → 8001에 짧은 제한 시간으로 물어보는 방식으로 바꾸기 · C1 학습 작업과 판정 모델이 같은 GPU를 쓰지 않도록 8000 · 8001 공용 잠금(파일 잠금) + 강연 중 학습 요청 우선순위 정하기 · C3 keepalive API 추가 시 `test_routes.py` "28개" 갱신
   - 5-1. LLM_ONLY 판정 프롬프트 `llm-only-v1` 확정: 서비스 대체 판정과 베이스라인 ③이 같은 프롬프트(τ_LLM). 원본 위치 제안 `retrieval` 패키지 (Claude + 팀)

@@ -407,3 +407,23 @@ def test_load_failure_recorded_once_as_605(served, monkeypatch):
 def test_internal_routes_need_api_key():
     r = TestClient(inference_main.app).get("/internal/health")
     assert r.status_code == 401
+
+
+def test_inference_process_lifespan_uses_real_gpu_lock(monkeypatch):
+    """실제 시작 경로(build_engine: 설정 · GPU 잠금 · 채점기 불러오기)와 종료 시 잠금 해제."""
+    from app.core.gpu_lock import GpuLock, gpu_lock_path
+
+    monkeypatch.setenv("INFERENCE_SCORER", "test_inference:FakeFactory")
+    monkeypatch.setattr(inference_main, "_engine", None)
+    lock = GpuLock(gpu_lock_path(get_settings().data_root))
+    with TestClient(inference_main.app) as inner:
+        r = inner.post("/internal/keepalive", headers=KEY,
+                       json={"model_version": "judge-v1", "model_dir": "/models/judge-v1", "threshold": 0.5})
+        assert r.status_code == 200
+        wait_for(lambda: inner.get("/internal/health", headers=KEY).json()["data"]["loaded"])
+        assert lock.holder() == "inference:judge-v1"
+        r = inner.post("/internal/score", headers=KEY,
+                       json={"question": "q", "candidates": [{"evidence_id": "a", "text": "x"}]})
+        assert r.json()["data"]["decision"] == "ESCALATE"
+    assert lock.holder() is None
+    monkeypatch.setattr(inference_main, "_engine", None)
