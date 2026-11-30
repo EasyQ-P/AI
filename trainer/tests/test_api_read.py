@@ -1,10 +1,10 @@
 """단계 3a: 학습서버 기본 조회 API."""
 
+import json
 from datetime import datetime, timezone
 
 import pytest
 
-from app.api import health as health_api
 from app.core.config import get_settings
 from app.db.models import (
     RegDataset,
@@ -15,7 +15,7 @@ from app.db.models import (
     RegModel,
     RegTestSet,
 )
-from modules.inference import ServingState
+from app.serving import InferenceClient, set_inference_client
 
 KEY = {"X-API-Key": get_settings().trainer_api_key}
 UTC = timezone.utc
@@ -45,9 +45,8 @@ def add_dataset(session, version: str, test_version: str, created_at: datetime) 
     return dataset
 
 
-def test_empty_database_lists_and_health(api, monkeypatch):
+def test_empty_database_lists_and_health(api):
     client, _ = api
-    monkeypatch.setattr(health_api, "serving_state", lambda: ServingState(loaded=False))
 
     health = client.get("/api/v1/health", headers=KEY)
     assert health.status_code == 200
@@ -223,7 +222,7 @@ def test_fault_filters_pagination_and_time_format(api):
     assert [fault["fault_id"] for fault in page["faults"]] == ["f-0002"]
 
 
-def test_health_uses_latest_deployment_loaded_state_and_gpu_job(api, monkeypatch):
+def test_health_uses_latest_deployment_loaded_state_and_gpu_job(api):
     client, factory = api
     with factory() as session:
         dataset = add_dataset(session, "ds-v1", "test-v1", datetime(2026, 11, 25, 1, 0, tzinfo=UTC))
@@ -258,7 +257,9 @@ def test_health_uses_latest_deployment_loaded_state_and_gpu_job(api, monkeypatch
         session.add(RegJob(job_id="eval-0002", type="eval", status="RUNNING"))
         session.commit()
 
-    monkeypatch.setattr(health_api, "serving_state", lambda: ServingState(loaded=False))
+    inference = {"loaded": False, "model_version": None}
+    set_inference_client(InferenceClient("http://inference", "k", transport=lambda *a: (
+        200, json.dumps({"result_code": 200, "result_msg": "", "data": inference}).encode())))
     data = client.get("/api/v1/health", headers=KEY).json()["data"]
     assert data == {
         "status": "ok",
@@ -269,9 +270,20 @@ def test_health_uses_latest_deployment_loaded_state_and_gpu_job(api, monkeypatch
         "model_loaded": False,
     }
 
-    monkeypatch.setattr(health_api, "serving_state", lambda: ServingState(loaded=True))
+    inference.update(loaded=True, model_version="judge-v1")
     data = client.get("/api/v1/health", headers=KEY).json()["data"]
     assert (data["status"], data["model_loaded"]) == ("ok", True)
+
+    inference.update(model_version="judge-v0")  # 다른 버전이 올라가 있으면 서빙 버전 적재가 아니다
+    assert client.get("/api/v1/health", headers=KEY).json()["data"]["model_loaded"] is False
+
+    def down(*_args):
+        raise OSError("connection refused")
+
+    set_inference_client(InferenceClient("http://inference", "k", transport=down))
+    data = client.get("/api/v1/health", headers=KEY).json()["data"]
+    assert (data["status"], data["model_loaded"]) == ("ok", False)
+    set_inference_client(None)
 
 
 @pytest.mark.parametrize("path", [

@@ -1,4 +1,4 @@
-"""7.4 API 목록(28개)이 경로 · 메서드 그대로 등록됐는지 확인한다."""
+"""7.4 API 목록(28개)과 keepalive(design-changes 3번)이 경로 · 메서드 그대로 등록됐는지 확인한다."""
 
 from app.main import app
 
@@ -29,6 +29,7 @@ EXPECTED = {
     ("GET", "/jobs"),                                      # 7.4.24
     ("GET", "/jobs/{job_id}"),                             # 7.4.25
     ("POST", "/judgments"),                                # 7.4.26
+    ("POST", "/judge-model/keepalive"),                    # design-changes 3번(백엔드 v1.4 R1)
     ("GET", "/faults"),                                    # 7.4.27
     ("GET", "/eval-slide-chunks"),                         # 7.4.28
 }
