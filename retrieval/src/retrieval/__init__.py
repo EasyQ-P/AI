@@ -8,4 +8,4 @@ from retrieval.config import RetrievalConfig
 from retrieval.overlap import check_overlap, is_eval_lecture, overlap_ratio
 
 __all__ = ["RetrievalConfig", "check_overlap", "is_eval_lecture", "overlap_ratio"]
-__version__ = "0.1.0"
+__version__ = "0.2.0"

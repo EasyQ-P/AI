@@ -19,10 +19,10 @@
 - 검증셋은 월요일 전에 될 것으로 봄(11/27 최의찬). 늦으면 그때 고정 epoch · 임시 검증셋 중 정한다.
 
 **서비스 우선 항목(12/2~12/3까지)** — 백엔드 · 프론트 레포 조사(11/27, dev-현준 `7733f82`) 결과
-- 1-1 BM25 IDF 범위 차이: 학습(`scripts/search` `HybridSearcher`)은 전체 강의로 IDF를 구하고 `allowed_ids`로 거름, 백엔드 `PostgresSearch`는 강의 하나 안에서 `tsvector('simple')`로 구함. rc-v1 결과 파일 · 캐시된 벡터로만 차이를 재고(내용 출력 없이 숫자만), 맞춘다면 학습 쪽을 강의 단위로. `to_tsvector('simple')`가 기호 섞인 Kiwi 토큰(C++, O(n))을 쪼개지 않는지도 확인
-- 1-2 LLM_ONLY 프롬프트: 지금은 백엔드 `worker/easyq_worker/qa.py`의 `JUDGE_SYSTEM` · τ_LLM 임시 70. `retrieval` 태그 때 그대로 `retrieval`(prompts 모듈, `llm-only-v1`)로 옮기고 백엔드가 불러 씀. 버전은 바꾸지 않고 새로 만든다(v2). τ_LLM은 단계 6에서 검증셋으로 잰다
-- 1-3 `retrieval-v0.1.0` 태그(사용자 승인 후). 백엔드는 지금 커밋 `af39668`에 고정(오래됨)
-- 1-4 기록 · 재생(record/replay) 시험: 강의 하나 + 질문 몇 개로 LLM API를 한 번만 부르고 응답을 저장해 반복 시험(비용 절감). 강의 · 질문 고르기
+- [x] 1-1 BM25 IDF 범위 차이(11/28 측정, 차이 작음 → 아래 "다음 할 일"): 학습(`scripts/search` `HybridSearcher`)은 전체 강의로 IDF를 구하고 `allowed_ids`로 거름, 백엔드 `PostgresSearch`는 강의 하나 안에서 `tsvector('simple')`로 구함. rc-v1 결과 파일 · 캐시된 벡터로만 차이를 재고(내용 출력 없이 숫자만), 맞춘다면 학습 쪽을 강의 단위로. `to_tsvector('simple')`가 기호 섞인 Kiwi 토큰(C++, O(n))을 쪼개지 않는지도 확인
+- [x] 1-2 LLM_ONLY 프롬프트(12/1 `retrieval/src/retrieval/prompts.py`, 패키지 0.2.0, 브랜치 `feature/prep-v03`. 문구는 백엔드 `JUDGE_SYSTEM`과 똑같이 `llm-only-v1`, `get_llm_only_prompt(version)` · `build` · `parse`. 태그 `retrieval-v0.2.0`은 머지 · 사용자 승인 뒤): 지금은 백엔드 `worker/easyq_worker/qa.py`의 `JUDGE_SYSTEM` · τ_LLM 임시 70. `retrieval` 태그 때 그대로 `retrieval`(prompts 모듈, `llm-only-v1`)로 옮기고 백엔드가 불러 씀. 버전은 바꾸지 않고 새로 만든다(v2). τ_LLM은 단계 6에서 검증셋으로 잰다
+- [x] 1-3 `retrieval-v0.1.0` 태그(12/1 push, dev `bfba73e`. af39668 이후 retrieval 변경은 search.py 입력 검사뿐). 백엔드는 지금 커밋 `af39668`에 고정(오래됨)
+- [~] 1-4 기록 · 재생(record/replay) 시험(백엔드에 `PROVIDER_MODE` live/record/replay가 이미 있음 → 남은 것은 강의 · 질문 고르기, 최의찬): 강의 하나 + 질문 몇 개로 LLM API를 한 번만 부르고 응답을 저장해 반복 시험(비용 절감). 강의 · 질문 고르기
 - 그 밖에 백엔드에 알릴 것: 기본 `retrieval_version="easyq-v0.3-768-c800-o100"` → rc-v1으로, 7.4.28 클라이언트 없음
 
 **백엔드 회신(11/28) 반영**
@@ -103,10 +103,10 @@
     - `reg_trial_serving`(id=1 한 행, 마이그레이션 `a7d4e2c9b1f0`). `current_serving`: 정식 배포 행이 하나라도 있으면 정식 배포, 없으면 시험 서빙, 둘 다 없으면 LLM_ONLY
     - 켜져 있으면 백엔드가 부르는 `/judgments` · keepalive · `/health`가 그대로 이 모델을 씀(모델 이름 `export-NNNN`)
     - 서버에서 쓰는 순서: 학습 → `POST /export-jobs` → `POST /evaluations` → `PUT /trial-serving` → 백엔드와 시간 맞춰 강연 열기 → 끝나면 `DELETE /trial-serving`
-  - 백엔드에 알릴 것: ① worker `judge()`가 HTTP 503 본문을 읽지 못해 611이 ERROR로 기록됨(`urllib.error.HTTPError` 본문 파싱, 공용 `TrainerClient`처럼) ② worker가 쓰는 `retrieval` 고정 커밋을 학습과 같은 버전으로
+  - 백엔드에 알릴 것(12/1 메시지 작성, 최의찬 전송): ① worker `judge()`가 HTTP 503 본문을 읽지 못해 611이 ERROR로 기록됨(`urllib.error.HTTPError` 본문 파싱, 공용 `TrainerClient`처럼) ② worker가 쓰는 `retrieval` 고정 커밋을 학습과 같은 버전으로
   - 백엔드 v1.4 요청(11/27 수락, design-changes 3번): R1 `POST /judge-model/keepalive` → `{loaded, loading, expires_at}`(워커가 LIVE 강의가 있는 동안 1분마다, 마지막 요청 5분 뒤 해제, GPU 작업 중이면 609) · R2 `/health`에 `model_loaded`(**11/27 반영**, `status`는 미적재여도 `ok`) · R3 7.4.26은 적재 안 됐으면 바로 611
   - Codex 검토(11/27): A1 `/health`의 `model_loaded`는 지금 API 프로세스(8000) 자기 메모리를 본다 → 8001에 짧은 제한 시간으로 물어보는 방식으로 바꾸기 · C1 학습 작업과 판정 모델이 같은 GPU를 쓰지 않도록 8000 · 8001 공용 잠금(파일 잠금) + 강연 중 학습 요청 우선순위 정하기 · C3 keepalive API 추가 시 `test_routes.py` "28개" 갱신
-  - 5-1. LLM_ONLY 판정 프롬프트 `llm-only-v1` 확정: 서비스 대체 판정과 베이스라인 ③이 같은 프롬프트(τ_LLM). 원본 위치 제안 `retrieval` 패키지 (Claude + 팀)
+  - [x] 5-1. LLM_ONLY 판정 프롬프트 `llm-only-v1`(12/1 `retrieval.prompts`로 옮김, 위 1-2. τ_LLM 값은 검증셋 · 베이스라인 ③에서): 서비스 대체 판정과 베이스라인 ③이 같은 프롬프트(τ_LLM). 원본 위치 제안 `retrieval` 패키지 (Claude + 팀)
 - [ ] 6. 학습 한 바퀴: 학습 → 평가 → fp16 변환 → 등록 → 서빙 전환 · 롤백 (Claude, 테스트 Codex) — **엄윤종 최종 데이터셋** · 3b · 5 · 5-1 필요
   - [x] 6-1. 학습 코드(11/28, 브랜치 `feature/dataset-register`, Claude): `modules/train`
     - `pairs.py` `build_pairs`(어려운 오답은 `pair_id` 끝 `:hn{순위}`로 순위 판단, `hard_negatives`개까지, `pos_weight` = 음성/양성 쌍) · `build_eval_questions`(정답 근거가 후보에 없는 답변 가능 질문 제외)
@@ -115,7 +115,7 @@
     - `job.py` `run_train_job`(작업 실행기 `DEFAULT_HANDLERS["train"]`), `config.py` 기본값 · 범위
     - API: 7.4.7(202, request_id 멱등, 데이터셋 없음 613 · ARCHIVED 603 · 범위 밖 603 · init_from은 DATA_ROOT 안 폴더만, **auto_pipeline=true는 시험셋 없으면 603, 있으면 600 미구현**) · 7.4.8(`metrics` · `deployable`은 result에서, `error_code`는 fault 코드) · 7.4.9(**중단 접수만 하고 CANCELLED 응답**, 실제 상태는 7.4.8 — C10 이렇게 정함) · 7.4.10 · 7.4.11(보낸 키만 바꿈, 이력 행 보존)
     - 테스트: `test_train_module.py` · `test_train_api.py`(가짜 백엔드 `tests/train_fakes.py`로 실제 작업 프로세스까지)
-  - [ ] 6-2. 학과 서버 첫 학습: **`docs/work/server-train.md`** 순서대로(transformers 4.46.3을 서버 numpy로 묶어 `.pylib`에 설치 → bge-reranker-v2-m3를 `DATA_ROOT/models/base/`에 받기 → GPU 점검 → 데이터셋 등록 → 시험 학습 1 에폭 · 시드 1개 → 11/30 본 학습). 서버에서 받으려면 `feature/dataset-register`가 push돼 있어야 함
+  - [ ] 6-2. 학과 서버 첫 학습 → 시험 서빙: **`docs/work/server-train.md`** 순서대로(transformers 4.46.3을 서버 numpy로 묶어 `.pylib`에 설치 → bge-reranker-v2-m3를 `DATA_ROOT/models/base/`에 받기 → GPU 점검 · `test_torch_gpu.py` → 데이터셋 등록 → 시험 학습 1 에폭 · 시드 1개 → 본 학습 → 9 변환 · 검증 평가 → 10 8001 · 시험 서빙). 코드는 모두 dev에 있음. **학과 서버 복구 대기(12/1)**
   - [x] 6-3. fp16 변환 · 검증셋 평가 코드(11/30, 브랜치 `feature/export-eval`, Claude)
     - `modules/export`: `export_fp16`(fp32 체크포인트 → `.half()` → `{DATA_ROOT}/exports/{export-NNNN}/model.safetensors` + 토크나이저), `measure_latency`(질문 1 + 후보 20, 예열 5, 50회, nearest-rank p95, GPU만), sha256, `export_meta.json`
     - `modules/evaluate.evaluate_validation`: 검증셋을 fp32 · fp16으로 채점 → 질문 단위 AUC(후보 최고 로짓 → 시그모이드) 둘, 하락 = fp32 − fp16(≤ 0.01이면 `precision_ok`), **τ는 fp16 확률로** `select_threshold(max_fpr=0.04)`, 검증 FPR · TPR, `roc_points`(임계값 반올림 안 함)
@@ -133,6 +133,7 @@
   - 시험셋 없는 데이터셋(`test_set_version` null)은 `auto_pipeline=false` 학습만 받고, 자동 연결 학습 · 평가 · 등록은 거부(design-changes 9번). 거부 오류 코드는 8.4에서 고른다
   - τ_LLM 측정 · 베이스라인 ③은 Sonnet **배치 API**로(검증 480 + 시험 약 300 ≈ $5 추정). 서비스 LLM_ONLY와 같은 모델 · 프롬프트 · 설정이어야 함. 키는 `easyq-ai`를 학과 서버 `.env`에만(서비스 키와 분리)
   - Codex 검토(11/27)에서 나온 것:
+    - (12/1 정리) A5 · C2 나머지는 `auto_pipeline` · 등록 · 배포를 만들 때(시험셋 뒤) 같이, A6 고침(12/1, 번호가 겹치면 SAVEPOINT 안에서 다음 번호로 다시, `test_fault.py`), A10 해결(검증 표본에 답변 · 이관 둘 다 없으면 ValueError → 평가 작업 FAILED 607), A3 해결(5-A GPU 파일 잠금), C10 정함(6-1, 접수만). A4는 안 고침(고려): worker는 예외 종류 + 앞 300자만 남기고 전체 traceback은 서버 `worker.log`에만 — 바꾸려면 메시지를 우리가 쓴 문구로만 제한
     - A5 자동 파이프라인의 변환 · 평가 단계 실패도 606으로 기록됨 → worker가 실패 단계를 보고, runner가 604 · 606 · 607 고르기
     - A6 fault_id가 `count + 1`이라 동시 기록 시 겹칠 수 있음, DB 커밋 뒤 파일 쓰기 실패 시 불일치 → 충돌 재시도 · 호출자가 트랜잭션 관리
     - C2 작업 결과를 reg_models · reg_evaluations · reg_deployments · reg_test_sets에 반영할 API 쪽 마무리 처리(멱등) 만들기
@@ -211,11 +212,16 @@ A-3 검수(엄윤종) → 엄윤종 최종 데이터셋 ┐
 - 서버 관리자(11/26 문의함, 답변 대기): 로컬 API 상시 실행, SQLite 파일, 강연 중 GPU 0번 사용. (`/data` 없음 → `DATA_ROOT=/home/t26112/easyq-data`로 확정, design-changes 4번)
 
 ## 다음 할 일
-- Claude: 단계 1 · 2 끝(PR #7 · #8), 3a 끝(PR #11). 11/27 백엔드 v1.4 반영 + Codex 전체 검토 중 작은 수정 반영(브랜치 `feature/v14-reply`): 입력 오류 601/603, `.env` 절대 경로, prod API 설명서 끔, AI Hub 행 차단 강화, 검색 개수 검사, 깨진 status.json 격리. 나머지 지적은 단계 3b · 5 · 6에 적음.
+- **12/1 기준 정리** — PR #16(변환 · 검증 평가) · #17(노트북 GPU 확인) · #18(추론 · keepalive · GPU 잠금) · #19(시험 서빙) dev 머지, `retrieval-v0.1.0` 태그 push. 브랜치 `feature/prep-v03`: LLM_ONLY 프롬프트 이전(retrieval 0.2.0) · 장애 번호 재시도(A6) · server-train.md 9 · 10번(변환 · 평가 · 8001 · 시험 서빙). PR은 사용자 승인 뒤.
+  - Codex 검토(12/1) 반영: 프롬프트 문구 전체 비교 시험, GPU 시험에 `httpx` 설치 안내. 고려할 것(안 고침): 장애 번호 재시도를 두 세션 동시 실행으로는 시험하지 않음 · 충돌 뒤 번호 하나를 건너뛸 수 있음(번호 순서만 어긋남)
+  - 지금 가능(사람): v0.3 점검(12/2) dev → main PR · 태그, `retrieval-v0.2.0` 태그 승인, 1-4 기록 · 재생용 강의 · 질문 고르기, 엄윤종 확인(ds-draft-6 업로드 · 6.172 시험셋 일정), 팀 합의 답변(SQLite · Q8 · AI Hub 5-2), [백엔드] 12/1 메시지 전송
+  - 학과 서버 복구 뒤: 6-2(`server-train.md` 0~10) → 단계 7 백엔드 연동(터널 경유 800 ms · bge 메모리) → 노트북 torch 환경(약 5 GB) 삭제
+  - 시험셋 뒤: 시험셋 지표 + 95% CI, 베이스라인 3종(τ_LLM 포함, Sonnet 배치), 7.4.14 비교 · 7.4.16 등록, 정식 배포 · 롤백, `auto_pipeline`
+- (지난 기록) Claude: 단계 1 · 2 끝(PR #7 · #8), 3a 끝(PR #11). 11/27 백엔드 v1.4 반영 + Codex 전체 검토 중 작은 수정 반영(브랜치 `feature/v14-reply`): 입력 오류 601/603, `.env` 절대 경로, prod API 설명서 끔, AI Hub 행 차단 강화, 검색 개수 검사, 깨진 status.json 격리. 나머지 지적은 단계 3b · 5 · 6에 적음.
 - Codex: 대기.
 - Claude 11/28: 3b 끝 → IDF 차이 측정 끝 → 학습 코드(6-1) 끝(브랜치 `feature/dataset-register`, push 전). 일요일 학과 서버 명령은 `docs/work/server-train.md`(6-2)에 씀. 다음: `feature/dataset-register` push · dev PR(최의찬 승인 필요) → 최의찬이 서버에서 6-2 실행.
   - IDF 측정(11/28, 캐시 임베딩만, 숫자만): 전체 강의 IDF(rc-v1) vs 강의별 IDF(서비스). 검증 정답 상위 5/20 = 90.8%/98.75% vs 92.1%/98.54%, 검증 후보 20개 평균 겹침 93.3%, 어려운 오답 2,100개 중 224개(10.7%)가 바뀔 수 있음 → **차이 작음, 월요일 학습은 rc-v1 그대로.** 이후 `HybridSearcher`를 강의별 IDF로 바꾸는 것(서비스와 맞춤)과 시험셋 후보를 강의별 기준으로 만드는지 엄윤종 확인은 따로 제안.
-- 사람(최의찬): 끝 — rc-v1 zip 엄윤종 전달, slides-v4 코드 요청, 관리자 문의(답변 대기), 로컬 .env를 SQLite · ./data/local로, Gemini 키는 지금 키 · 본인 결제 하나로 개발 · 시연 모두 사용(실배포 없음, 11/26 결정), 설계 변경(design-changes.md) 팀 공유(11/26, 합의 답변 대기 — 3번은 백엔드 v1.4 임대 방식으로 바뀜). 11/27 [백엔드] v1.4 회신 · 엄윤종 PR #12 리뷰 메시지 보냄, [백엔드] 조율 메시지(서비스 우선 항목 1-1~1-4) 보냄 — `retrieval-v0.1.0` 태그 push 승인은 아직. 남음 — 단계 4 서버 올리기, AI Hub 5-2 전제 3가지 확인. (검증 480 검수는 엄윤종 단독으로 바뀜)
+- 사람(최의찬): 끝 — rc-v1 zip 엄윤종 전달, slides-v4 코드 요청, 관리자 문의(답변 대기), 로컬 .env를 SQLite · ./data/local로, Gemini 키는 지금 키 · 본인 결제 하나로 개발 · 시연 모두 사용(실배포 없음, 11/26 결정), 설계 변경(design-changes.md) 팀 공유(11/26, 합의 답변 대기 — 3번은 백엔드 v1.4 임대 방식으로 바뀜). 11/27 [백엔드] v1.4 회신 · 엄윤종 PR #12 리뷰 메시지 보냄, [백엔드] 조율 메시지(서비스 우선 항목 1-1~1-4) 보냄 — `retrieval-v0.1.0` 태그는 12/1 push. 남음 — 단계 4 서버 올리기, AI Hub 5-2 전제 3가지 확인. (검증 480 검수는 엄윤종 단독으로 바뀜)
 
 ## 나중에 (Should, v1.0 이후)
 - 교안 멀티모달(rc-v2): 교안을 올릴 때 쪽 이미지를 비전 모델로 글로 바꿔(그림 설명 · 표 → 마크다운 · 수식 → LaTeX) 쪽 텍스트 뒤에 붙인다. 이후 검색 · 판정 · 답변은 그대로.

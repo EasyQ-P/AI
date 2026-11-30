@@ -83,7 +83,7 @@ export PYTHONPATH=/home/t26112/easyq-ai/.pylib:/home/t26112/easyq-ai/trainer:/ho
 
 ```bash
 python3 -m alembic -c trainer/alembic.ini upgrade head
-python3 -m alembic -c trainer/alembic.ini current     # 4d5f3a7aaa3d (head)
+python3 -m alembic -c trainer/alembic.ini current     # 12/1 기준 a7d4e2c9b1f0 (head)
 ls -l /home/t26112/easyq-data/registry/                # registry.db
 ```
 
