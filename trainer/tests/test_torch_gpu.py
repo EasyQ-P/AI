@@ -20,7 +20,8 @@ from test_export_eval import KEY, wait_done  # noqa: E402
 from train_fakes import write_dataset  # noqa: E402
 
 from app.db.models import RegDataset  # noqa: E402
-from modules.inference.torch_scorer import TorchScorer  # noqa: E402
+from modules.inference import JudgeEngine, Target  # noqa: E402
+from modules.inference.torch_scorer import TorchScorer, TorchScorerFactory  # noqa: E402
 
 JOB_TIMEOUT = 600.0
 WORDS = ["question", "evidence", "lecture", "slide", "answer", "what", "is", "the", "a", "of"]
@@ -101,6 +102,8 @@ def test_train_export_evaluate_with_torch(client):
         fp32.close()
         fp16.close()
 
+    check_judge_engine(exported)
+
     r = test_client.post("/api/v1/evaluations", headers=KEY,
                          json={"target": {"export_job_id": export_id}, "dataset_version": "ds-v1"})
     assert r.status_code == 202, r.json()
@@ -111,3 +114,38 @@ def test_train_export_evaluate_with_torch(client):
     assert 0.0 <= data["valid_auc_fp32"] <= 1.0 and 0.0 <= data["valid_auc_fp16"] <= 1.0
     assert data["threshold"] is not None and data["roc_points"]
     assert data["latency_p95_ms"] == result["latency_p95_ms"]
+
+
+class _NoLock:
+    def try_acquire(self, owner):
+        return True
+
+    def release(self):
+        pass
+
+    def holder(self):
+        return None
+
+
+def check_judge_engine(model_dir: Path) -> None:
+    """판정 엔진으로 실제 fp16 모델 적재(점검 5건 포함) → 후보 20개 판정 → 내리기."""
+    import time
+
+    engine = JudgeEngine(TorchScorerFactory(), _NoLock())
+    engine.load_model(Target("export-test", str(model_dir), 0.5))
+    deadline = time.monotonic() + 120
+    while not engine.status()["loaded"]:
+        assert engine.status()["last_error"] is None, engine.status()["last_error"]
+        assert time.monotonic() < deadline
+        time.sleep(0.1)
+    candidates = [{"evidence_id": f"c{i}", "text": " ".join(["evidence"] * 300)} for i in range(20)]
+    engine.judge("what is the slide", candidates)            # 예열
+    timings = []
+    for _ in range(10):
+        result = engine.judge("what is the slide", candidates)
+        timings.append(result["latency_ms"])
+    assert len(result["ranked"]) == 20 and all(0.0 <= r["score"] <= 1.0 for r in result["ranked"])
+    assert result["decision"] in ("ANSWER", "ESCALATE")
+    print(f"judge latency ms (tiny model, 20 candidates): {sorted(timings)}")
+    engine.shutdown()
+    assert engine.status()["loaded"] is False

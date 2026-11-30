@@ -34,6 +34,8 @@ HTTP_STATUS = {
     Code.DATASET_INVALID: 400, Code.PARAM_OUT_OF_RANGE: 400, Code.API_KEY: 401, Code.NOT_FOUND: 404,
     Code.NOT_CANCELLABLE: 409, Code.GPU_BUSY: 409, Code.MODEL_STATE: 409, Code.DEPLOY_CRITERIA: 409,
     Code.REGISTER_HELD: 409,
+    # 판정 불가(미적재 · LLM_ONLY · 추론 프로세스 응답 없음). 백엔드 mock과 같이 503(서비스는 그 질문만 LLM_ONLY)
+    Code.INFERENCE_FAILED: 503,
 }
 
 # 요청 형식 오류(422)를 어떤 코드로 돌려줄지 (8.4.3, design-changes 6번)

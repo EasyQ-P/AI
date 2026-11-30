@@ -17,6 +17,8 @@ import traceback
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from app.core.gpu_lock import GpuLock
+
 REPLACE_RETRIES = 20
 FINAL_STATUSES = ("SUCCEEDED", "FAILED", "HELD", "CANCELLED")
 REPORT_FIELDS = (
@@ -98,7 +100,13 @@ def load_handler(path: str) -> Callable[[JobContext], Optional[dict]]:
 def run(job_dir: Path, handler_path: str) -> int:
     payload = json.loads((job_dir / "payload.json").read_text(encoding="utf-8"))
     ctx = JobContext(job_dir, payload)
+    lock_path = payload.get("gpu_lock_path")
+    gpu_lock = GpuLock(Path(lock_path)) if isinstance(lock_path, str) else None
     try:
+        if gpu_lock is not None and not gpu_lock.try_acquire(f"job:{ctx.job_id}"):
+            owner = gpu_lock.holder() or "unknown"
+            ctx.finish("FAILED", error=f"GPU busy: {owner}")
+            return 1
         handler = load_handler(handler_path)
         result = handler(ctx)
         if result is not None:
@@ -117,6 +125,9 @@ def run(job_dir: Path, handler_path: str) -> int:
         # 예외 메시지에 원문이 섞일 수 있어 종류와 앞부분만 남긴다
         ctx.finish("FAILED", error=f"{type(exc).__name__}: {str(exc)[:300]}")
         return 1
+    finally:
+        if gpu_lock is not None:
+            gpu_lock.release()
 
 
 def main(argv: list) -> int:

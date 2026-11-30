@@ -3,40 +3,33 @@
 from typing import Annotated
 
 from fastapi import APIRouter, Depends
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.errors import ok
 from app.db import get_session
-from app.db.models import RegDeployment
 from app.jobs.runner import get_runner
-from modules.inference import serving_state
+from app.serving import InferenceUnavailable, current_serving, get_inference_client
 
 router = APIRouter(tags=["health"])
 
 
 @router.get("/health")
 def health(session: Annotated[Session, Depends(get_session)]) -> dict:
-    deployment = session.scalars(
-        select(RegDeployment).order_by(RegDeployment.deployment_seq.desc()).limit(1)
-    ).first()
-    if deployment is None:
-        mode = "LLM_ONLY"
-        serving_version = None
-        threshold = None
-    else:
-        mode = deployment.mode
-        serving_version = deployment.serving_version
-        threshold = deployment.threshold
-
-    loaded = serving_state().loaded
+    target = current_serving(session)
+    loaded = False
+    if target.mode == "CUSTOM":
+        # 적재 여부는 추론 프로세스(8001)에 짧게 묻는다. 서빙 버전과 같은 모델이 올라가 있어야 true.
+        try:
+            data = get_inference_client().health().get("data") or {}
+            loaded = bool(data.get("loaded")) and data.get("model_version") == target.model_version
+        except InferenceUnavailable:
+            loaded = False
     return ok({
         # 임대 방식(design-changes 3번)에서는 강연이 없을 때 미적재가 정상이라 status에 반영하지 않는다.
-        # 적재 여부는 model_loaded로만 알린다.
         "status": "ok",
-        "mode": mode,
-        "serving_version": serving_version,
-        "threshold": threshold,
+        "mode": target.mode,
+        "serving_version": target.model_version,
+        "threshold": target.threshold,
         "gpu_busy": get_runner().gpu_job(session) is not None,
-        "model_loaded": loaded,  # 백엔드 v1.4 R2: 판정 모델이 GPU에 올라가 있는지(임대 방식, design-changes 3번)
+        "model_loaded": loaded,  # 백엔드 v1.4 R2
     })
