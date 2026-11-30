@@ -1,10 +1,10 @@
-# 학과 서버에서 판정 모델 첫 학습 (PROGRESS 단계 6-1 확인, 11/29 일 → 11/30 월 본 학습)
+# 학과 서버에서 판정 모델 첫 학습 → 변환 → 검증 평가 → 시험 서빙 (PROGRESS 단계 6 · 7)
 
 > 전제: `server-setup.md`(단계 4)로 API가 서버에서 한 번 떴다. 명령은 서버에 `t26112`로 접속해서 친다.
 > **데이터 내용은 화면에 찍지 않는다.** 아래 명령은 건수 · 버전 · 학습 곡선 숫자만 보여 준다.
 > AI Hub가 들어간 업로드 폴더(`upload/ds-draft-5-inputs` · `ds-draft-5`)는 `cat` · `head` · 복사하지 않는다(등록 API가 서버 안에서만 읽는다).
 
-순서: 0 GPU 확인 → 1 코드 · DB 올리기 → 2 transformers 설치 → 3 모델 내려받기 → 4 GPU 점검 → 5 API 다시 켜기 → 6 데이터셋 등록 → 7 시험 학습(1 에폭 · 시드 1개) → 8 본 학습
+순서: 0 GPU 확인 → 1 코드 · DB 올리기 → 2 transformers 설치 → 3 모델 내려받기 → 4 GPU 점검 → 5 API 다시 켜기 → 6 데이터셋 등록 → 7 시험 학습(1 에폭 · 시드 1개) → 8 본 학습 → 9 변환 · 검증 평가 → 10 판정 추론(8001) · 시험 서빙
 
 ---
 
@@ -25,12 +25,12 @@ df -h /home
 ```bash
 cd /home/t26112/easyq-ai
 git fetch
-git checkout feature/dataset-register   # PR이 dev에 머지됐으면 dev
+git checkout dev
 git pull
 source easyq-env.sh                      # PYTHONPATH (server-setup.md 4번)
 python3 -m pip install --target .pylib -r trainer/requirements-server.txt   # 바뀐 게 없으면 금방 끝남
 python3 -m alembic -c trainer/alembic.ini upgrade head
-python3 -m alembic -c trainer/alembic.ini current      # 8b7f2e1c9a4d (head)
+python3 -m alembic -c trainer/alembic.ini current      # 12/1 기준 a7d4e2c9b1f0 (head)
 ```
 
 API가 떠 있으면 새 코드로 다시 켠다(우리 pid만 끈다, server-setup.md 6번):
@@ -101,6 +101,12 @@ EOF
 ```
 
 `logits (20, 1)`이 나오면 된다. `CUDA_VISIBLE_DEVICES`는 0번에서 확인한 빈 GPU 번호로 바꾼다.
+
+우리 학습 · 변환 · 평가 · 판정 코드를 작은 가짜 모델로 한 바퀴 돌리는 시험도 있다(bge · 데이터 안 씀, 노트북 RTX 4050에서 판정 4~6 ms):
+
+```bash
+CUDA_VISIBLE_DEVICES=0 python3 -m pytest -q -s trainer/tests/test_torch_gpu.py   # pytest가 없으면 --target .pylib로 설치
+```
 
 ## 5. API 다시 켜기 · 호출 도우미
 
@@ -174,7 +180,45 @@ api GET /train-jobs/train-0002
 ```
 
 `result.train`에 시드별 `valid_auc`와 평균 · 표준편차가 남는다(`api GET /jobs/train-0002`).
-변환 · 평가 · 등록(auto_pipeline)은 그 모듈이 생긴 뒤 이 체크포인트로 이어서 한다.
+
+## 9. fp16 변환 · 검증셋 평가 (7.4.15 · 7.4.12)
+
+```bash
+api POST /export-jobs '{"train_job_id": "train-0002"}'          # {"job_id":"export-0001",...}
+api GET /jobs/export-0001                                        # SUCCEEDED · result.model_uri(exports/ 아래)
+api POST /evaluations '{"target": {"export_job_id": "export-0001"}, "dataset_version": "ds-v1", "with_baselines": false}'
+api GET /evaluations/eval-0001                                   # 검증셋 AUC · fp32 대비 하락 · τ(FPR 4%) · precision_ok
+```
+
+시험셋 지표 · 베이스라인은 시험셋이 나온 뒤 붙인다(지금은 검증셋만).
+
+## 10. 판정 추론(8001) 켜기 · 시험 서빙
+
+8000과 같은 `.env`(API 키 · `DATA_ROOT`)를 읽는다. 모델은 keepalive가 올 때만 GPU에 올리고, 마지막 keepalive 5분 뒤 내린다(design-changes 3번).
+학습 · 평가 · 변환 작업이 GPU를 쓰는 동안에는 keepalive가 609다(공용 잠금 `{DATA_ROOT}/locks/gpu.lock`).
+
+```bash
+cd /home/t26112/easyq-ai && source easyq-env.sh && export HF_HUB_OFFLINE=1
+CUDA_VISIBLE_DEVICES=0 nohup python3 -m uvicorn app.inference_main:app --app-dir trainer --host 127.0.0.1 --port 8001 \
+  >> /home/t26112/easyq-data/logs/inference.log 2>&1 &
+echo $! > /home/t26112/easyq-data/inference.pid
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8001/internal/health   # 401(키 없이)이면 떠 있다
+```
+
+시험 서빙 켜기(design-changes 16번, 팀 시험 · 시연 전용) → 적재 → 판정 시간:
+
+```bash
+api PUT /trial-serving '{"evaluation_id": "eval-0001"}'
+api GET /health                        # mode CUSTOM · serving_version export-0001 · model_loaded false
+api POST /judge-model/keepalive        # loading true → 몇 초 뒤 다시 불러 loaded true
+nvidia-smi --query-gpu=index,memory.used --format=csv,noheader    # bge fp16 적재 메모리 기록
+api POST /judgments '{"request_id": "t-1", "question": "what is a heap?", "candidates": [{"evidence_id": "e1", "evidence_type": "DOCUMENT", "text": "a heap is a tree-based structure."}]}'
+```
+
+판정 시간은 후보 20개로 다시 재고, 백엔드와 함께 터널 경유 시간도 잰다(목표 800 ms 이내). 질문 · 근거는 위처럼 지어낸 문장만 쓴다.
+
+끄기: `api DELETE /trial-serving` → 판정 611 → 서비스는 LLM_ONLY. 8001 프로세스 끄기는
+`kill "$(cat /home/t26112/easyq-data/inference.pid)" && rm /home/t26112/easyq-data/inference.pid`.
 
 ## 문제가 생기면
 
@@ -185,4 +229,6 @@ api GET /train-jobs/train-0002
 | 작업이 바로 FAILED, `OSError ... bge-reranker-v2-m3` | 5번 기반 모델 경로 PUT을 안 했거나 경로 오타. `HF_HUB_OFFLINE=1`이라 이름으로는 못 받는다 |
 | 609 | 이미 GPU 작업이 돈다. `api GET "/jobs?status=RUNNING"` |
 | `Truncation error ... only_second` | 질문만으로 512토큰을 넘는 행이 있다. 오류 앞부분만 알려 주기 |
+| keepalive가 600 | 8001이 꺼져 있다(10번) |
+| 8001 로그에 `OSError ... model` | 변환본 폴더(`exports/…`)를 못 읽음. `api GET /trial-serving`의 model_dir 확인 |
 | 중단하고 싶다 | `api DELETE /train-jobs/train-000N` → 현재 배치를 마치고 CANCELLED |

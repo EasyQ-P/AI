@@ -1,8 +1,7 @@
 # 학과 서버에 학습서버 올리기 (PROGRESS 단계 4)
 
-> 학과 서버(ceprj, Rocky Linux, Python 3.9, 가상환경 · docker 없음)에 학습서버 API(8000)와 판정 추론 프로세스(8001)를 올리고,
-> 내 PC에서 SSH 터널로 닿는지 확인한 뒤 GPU 확인 → 학습 → 변환 → 검증 평가 → 시험 서빙까지 간다.
-> 1~8은 GPU를 쓰지 않는다. 9부터 GPU 0번을 쓴다. 명령은 서버에 `t26112`로 접속해서 친다.
+> 학과 서버(ceprj, Rocky Linux, Python 3.9, 가상환경 · docker 없음)에 학습서버 API를 처음 올리고, 내 PC에서 SSH 터널로 닿는지 확인한다.
+> 이번에는 **GPU를 쓰지 않는다**(판정 추론 · 학습은 단계 5 · 6). 명령은 서버에 `t26112`로 접속해서 친다.
 
 | 위치 | 경로 |
 |---|---|
@@ -84,7 +83,7 @@ export PYTHONPATH=/home/t26112/easyq-ai/.pylib:/home/t26112/easyq-ai/trainer:/ho
 
 ```bash
 python3 -m alembic -c trainer/alembic.ini upgrade head
-python3 -m alembic -c trainer/alembic.ini current     # a7d4e2c9b1f0 (head) — 12/1 기준, 마이그레이션이 늘면 바뀐다
+python3 -m alembic -c trainer/alembic.ini current     # 12/1 기준 a7d4e2c9b1f0 (head)
 ls -l /home/t26112/easyq-data/registry/                # registry.db
 ```
 
@@ -136,68 +135,12 @@ curl.exe -s -o NUL -w "%{http_code}`n" http://127.0.0.1:8000/api/v1/health
 
 `401`이 나오면 터널 · API 모두 정상이다(키 없이 확인). 내 PC에서 로컬 API를 8000으로 켜 두었다면 먼저 끈다.
 
-## 8. GPU 패키지 (판정 추론 · 학습 · 변환에 필요)
-
-torch는 서버에 있는 2.1.2+cu121을 그대로 쓴다. **torch를 우리 폴더에 새로 깔면 서버 torch를 가린다** — torch를 끌고 오지 않는 패키지만 따로 폴더(`.pylib-gpu`)에 넣는다.
-
-```bash
-python3 -c "import transformers, tokenizers, safetensors; print(transformers.__version__)"   # 이미 있으면 버전만 적고 넘어간다
-python3 -m pip install --target .pylib-gpu "transformers==4.46.3" "numpy<2"
-PYTHONPATH=.pylib-gpu python3 -c "import torch, transformers; print(torch.__version__, transformers.__version__)"
-# 2.1.2+cu121 4.46.3 — torch가 2.1.2가 아니면 .pylib-gpu에 torch가 깔린 것 → 지우고 알려주기
-```
-
-- transformers 4.46.3: Python 3.9 · torch 2.1에서 도는 버전으로 고정(9번 시험으로 확인). `numpy<2`는 torch 2.1이 numpy 1.x로 빌드돼서다.
-- 4번 `PYTHONPATH` 앞에 붙인다: `export PYTHONPATH=/home/t26112/easyq-ai/.pylib-gpu:$PYTHONPATH`
-- 모델 캐시를 공용 계정 홈(`~/.cache`)이 아니라 우리 폴더로: `export HF_HOME=/home/t26112/easyq-data/hf-cache`
-- 둘 다 `easyq-env.sh`에 같이 넣어 둔다.
-
-## 9. GPU 확인 (bge 없이 작은 모델로)
-
-```bash
-nvidia-smi --query-gpu=index,memory.used,memory.total --format=csv    # 0번을 다른 사람이 쓰는지 먼저 본다
-CUDA_VISIBLE_DEVICES=0 python3 -m pytest -q -s trainer/tests/test_torch_gpu.py   # 노트북 RTX 4050에서는 판정 4~6 ms
-```
-
-서버에 pytest가 없으면 `python3 -m pip install --target .pylib-gpu pytest`.
-
-## 10. 판정 추론 프로세스(8001) 켜기 · 끄기
-
-8000과 같은 `.env`(API 키 · `DATA_ROOT`)를 읽는다. 모델은 keepalive가 올 때만 올리고, 마지막 keepalive 5분 뒤 내린다(design-changes 3번).
-
-```bash
-CUDA_VISIBLE_DEVICES=0 nohup python3 -m uvicorn app.inference_main:app --app-dir trainer --host 127.0.0.1 --port 8001 \
-  >> /home/t26112/easyq-data/logs/inference.log 2>&1 &
-echo $! > /home/t26112/easyq-data/inference.pid
-curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8001/internal/health    # 401 (키 없이)
-```
-
-끄기: `kill "$(cat /home/t26112/easyq-data/inference.pid)" && rm /home/t26112/easyq-data/inference.pid`
-
-## 11. 학습 한 바퀴 → 시험 서빙 (API 순서)
-
-모두 8000에 X-API-Key로 부른다(6번처럼 키를 명령줄에 붙이지 않는다). 장시간 작업은 202 + job_id → `GET /jobs/{job_id}`로 끝날 때까지 본다.
-
-| 순서 | API | 메모 |
-|---|---|---|
-| 1 | `POST /datasets` | 엄윤종 데이터 폴더(`upload/<폴더>`) 등록. AI Hub 행이 있으면 `contains_aihub=true` — 내용은 열지 않는다 |
-| 2 | `POST /train-jobs` | 먼저 작은 설정(epoch 1)으로 시험 학습. 첫 실행 때 bge-reranker-v2-m3(약 2.3 GB)를 `HF_HOME`에 내려받는다 — **사용자 승인 후** |
-| 3 | `POST /export-jobs` | fp16 변환 → `exports/` 아래 |
-| 4 | `POST /evaluations` | 검증셋 평가 → τ(FPR 4%) |
-| 5 | `PUT /trial-serving` `{evaluation_id}` | 시험 서빙 켜기(design-changes 16번). `GET /health`의 mode가 CUSTOM, serving_version이 `export-NNNN` |
-| 6 | `POST /judge-model/keepalive` | 적재 시작 → 몇 초 뒤 다시 불러 `loaded:true` 확인. `nvidia-smi`로 메모리 기록 |
-| 7 | `POST /judgments` | 후보 20개로 응답 시간 기록(서버 안 · 터널 경유 둘 다, 목표 800 ms 이내) |
-
-끄기: `DELETE /trial-serving` → 판정은 611 → 서비스는 LLM_ONLY. 모델은 keepalive가 끊기고 5분 뒤 내려간다.
-
-## 12. 끝나면 PROGRESS에 적을 것
+## 8. 끝나면 PROGRESS에 적을 것
 
 - python · pip · torch 버전, `cuda.is_available()` 결과
 - 8000 · 8001 포트가 비어 있었는지
 - 설치 중 오류(있었다면 메시지 앞부분)
 - 서버 안 401 · 200 확인, PC 터널 401 확인
-- transformers 버전, `test_torch_gpu.py` 결과와 판정 시간
-- 11번: 학습 · 변환 · 평가 job_id, τ, bge 적재 GPU 메모리, 판정 응답 시간(서버 안 · 터널)
 
 ## 문제가 생기면
 
@@ -207,9 +150,6 @@ curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8001/internal/health  
 | `no such table: reg_jobs` | 5번 `alembic upgrade head`를 안 했다 |
 | `ModuleNotFoundError: app` · `fastapi` | 4번 `PYTHONPATH`를 안 넣었다 |
 | `address already in use` | 8000을 누가 쓴다. 0번의 `ss` 확인 후 알려주기 (포트를 바꾸면 백엔드 터널도 바뀐다) |
-| 8001이 `torch` · `transformers`를 못 찾음 | 8번 `.pylib-gpu`를 `PYTHONPATH`에 안 넣었다 |
-| keepalive가 609 | 학습 · 평가 · 변환 작업이 GPU를 쓰는 중(잠금 파일 `{DATA_ROOT}/locks/gpu.lock`). 작업이 끝나면 다시 |
-| keepalive가 600 | 8001이 꺼져 있다(10번) |
 | pip가 버전을 못 찾음 · wheel 빌드 실패 | 서버 pip가 오래돼 새 wheel 형식을 못 읽을 수 있다. 오류 앞부분을 알려주기(pip를 `--user`로 올리면 계정 전체에 영향이 있어 같이 정한다) |
 
 > 이 순서는 11/26 로컬에서 Python 3.9 · `--target` · `TRAINER_ENV=prod`로 그대로 돌려 봤다(alembic → API → 키 없이 401 · 키 넣고 200). 서버에서 다른 건 OS(Rocky)와 서버 pip 버전뿐이다.
