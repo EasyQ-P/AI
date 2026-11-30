@@ -15,6 +15,7 @@ from app.api import (
     judgments,
     models,
     train_jobs,
+    trial_serving,
 )
 from app.core.security import require_api_key
 
@@ -32,5 +33,6 @@ for module in (
     judgments,          # 7.4.26        (T-18)
     faults,             # 7.4.27        (T-21)
     eval_slide_chunks,  # 7.4.28        (T-22)
+    trial_serving,      # design-changes 16번, AI 담당자 전용(7.4 서비스 API 아님)
 ):
     router.include_router(module.router)
