@@ -10,11 +10,13 @@ from pathlib import Path
 from typing import Optional
 
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.db.models import RegFault
 
 MAX_MESSAGE = 2000
+ID_RETRIES = 5
 
 
 def record_fault(code: int, module: str, job_id: Optional[str], message: str, *,
@@ -34,11 +36,20 @@ def record_fault(code: int, module: str, job_id: Optional[str], message: str, *,
         log_dir = get_settings().data_root / "logs"
 
     occurred_at = datetime.now(timezone.utc)
-    count = session.scalar(select(func.count()).select_from(RegFault)) or 0
-    fault_id = f"f-{count + 1:04d}"
     text = message[:MAX_MESSAGE]
-    session.add(RegFault(fault_id=fault_id, occurred_at=occurred_at, code=code, module=module,
-                         job_id=job_id, message=text))
+    # 번호는 개수 + 1. 다른 스레드(작업 동기화 · 요청 처리)가 같은 번호를 먼저 넣었으면 다음 번호로 다시 시도한다.
+    # SAVEPOINT 안에서 넣어, 충돌해도 호출한 쪽이 같은 세션에서 바꾼 내용(작업 상태 등)은 그대로 남는다.
+    for attempt in range(ID_RETRIES):
+        count = session.scalar(select(func.count()).select_from(RegFault)) or 0
+        fault_id = f"f-{count + 1 + attempt:04d}"
+        try:
+            with session.begin_nested():
+                session.add(RegFault(fault_id=fault_id, occurred_at=occurred_at, code=code, module=module,
+                                     job_id=job_id, message=text))
+            break
+        except IntegrityError:
+            if attempt + 1 == ID_RETRIES:
+                raise
     session.commit()
 
     log_dir.mkdir(parents=True, exist_ok=True)
