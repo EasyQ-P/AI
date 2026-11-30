@@ -26,6 +26,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.errors import Code, TrainerError
+from app.core.gpu_lock import GpuLock, gpu_lock_path
 from app.db.models import HOLD_REASONS, JOB_STAGES, RegJob
 from app.jobs.worker import FINAL_STATUSES, REPORT_FIELDS, write_json_atomic
 from modules.fault import record_fault
@@ -70,7 +71,8 @@ class JobRunner:
     def __init__(self, session_factory: sessionmaker, jobs_root: Path, log_dir: Path,
                  handlers: Optional[Mapping[str, str]] = None, gpu_device: str = "0",
                  python: str = sys.executable, poll_seconds: float = 2.0,
-                 alive: Callable[[int], bool] = pid_alive, finalizers: Optional[Mapping[str, str]] = None):
+                 alive: Callable[[int], bool] = pid_alive, finalizers: Optional[Mapping[str, str]] = None,
+                 gpu_lock_path: Optional[Path] = None):
         self.session_factory = session_factory
         self.jobs_root = jobs_root
         self.log_dir = log_dir
@@ -80,6 +82,7 @@ class JobRunner:
         self.poll_seconds = poll_seconds
         self.alive = alive
         self.finalizers = dict(DEFAULT_FINALIZERS if finalizers is None else finalizers)
+        self.gpu_lock_path = gpu_lock_path
         self._procs: dict[str, subprocess.Popen] = {}
         self._lock = threading.RLock()
         self._stop = threading.Event()
@@ -105,6 +108,10 @@ class JobRunner:
                 busy = self.gpu_job(session)
                 if busy is not None:
                     raise TrainerError(Code.GPU_BUSY, f"GPU in use by {busy}")
+                if self.gpu_lock_path is not None:
+                    owner = GpuLock(self.gpu_lock_path).holder()
+                    if owner is not None:
+                        raise TrainerError(Code.GPU_BUSY, f"GPU in use by {owner}")
 
             job_id = self._next_job_id(session, job_type)
             session.add(RegJob(job_id=job_id, type=job_type, request_id=request_id, status="QUEUED",
@@ -116,7 +123,11 @@ class JobRunner:
 
             job_dir = self.jobs_root / job_id
             job_dir.mkdir(parents=True, exist_ok=True)
-            write_json_atomic(job_dir / "payload.json", dict(payload, job_id=job_id, type=job_type))
+            worker_payload = dict(payload, job_id=job_id, type=job_type)
+            worker_payload.pop("gpu_lock_path", None)
+            if job_type in GPU_JOB_TYPES and self.gpu_lock_path is not None:
+                worker_payload["gpu_lock_path"] = str(self.gpu_lock_path)
+            write_json_atomic(job_dir / "payload.json", worker_payload)
             try:
                 self._spawn(job_id, job_type, job_dir, handler)
             except OSError as exc:
@@ -289,7 +300,8 @@ def get_runner() -> JobRunner:
 
         settings = get_settings()
         _runner = JobRunner(get_sessionmaker(), settings.data_root / "jobs", settings.data_root / "logs",
-                            gpu_device=settings.gpu_device, poll_seconds=settings.job_poll_seconds)
+                            gpu_device=settings.gpu_device, poll_seconds=settings.job_poll_seconds,
+                            gpu_lock_path=gpu_lock_path(settings.data_root))
     return _runner
 
 
