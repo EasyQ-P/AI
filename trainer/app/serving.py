@@ -1,7 +1,7 @@
 """API 서버(8000) 쪽 서빙 연결: 무엇을 서빙할지 정하고(레지스트리), 판정 추론 프로세스(8001)를 부른다.
 
-- current_serving: 최신 서빙 설정(reg_deployments)이 CUSTOM이면 그 버전의 fp16 패키지와 τ.
-  LLM_ONLY거나 설정이 없으면 LLM_ONLY.
+- current_serving: 정식 서빙 설정(reg_deployments)이 하나라도 있으면 최신 설정을 따른다.
+  정식 배포 이력이 없을 때만 시험 서빙(design-changes 16번)을 사용하고, 둘 다 없으면 LLM_ONLY.
 - InferenceClient: 8001 내부 경로를 짧은 제한 시간으로 부른다. 연결 실패 · 시간 초과 · 깨진 응답은 InferenceUnavailable.
   전송 함수를 바꿔 끼울 수 있다(시험).
 """
@@ -16,7 +16,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
-from app.db.models import RegDeployment, RegModel
+from app.db.models import RegDeployment, RegModel, RegTrialServing
 
 
 @dataclass(frozen=True)
@@ -34,11 +34,17 @@ def current_serving(session: Session) -> ServingTarget:
     deployment = session.scalars(
         select(RegDeployment).order_by(RegDeployment.deployment_seq.desc()).limit(1)
     ).first()
-    if deployment is None or deployment.mode != "CUSTOM":
+    if deployment is not None:
+        if deployment.mode != "CUSTOM":
+            return LLM_ONLY
+        model = session.get(RegModel, deployment.serving_version)
+        model_dir = model.artifact_uri if model is not None else None
+        return ServingTarget("CUSTOM", deployment.serving_version, model_dir, deployment.threshold)
+
+    trial = session.get(RegTrialServing, 1)
+    if trial is None:
         return LLM_ONLY
-    model = session.get(RegModel, deployment.serving_version)
-    model_dir = model.artifact_uri if model is not None else None
-    return ServingTarget("CUSTOM", deployment.serving_version, model_dir, deployment.threshold)
+    return ServingTarget("CUSTOM", trial.export_job_id, trial.model_dir, trial.threshold)
 
 
 class InferenceUnavailable(Exception):

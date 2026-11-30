@@ -187,6 +187,26 @@ class RegEvaluation(Base):
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow, nullable=False)
 
 
+class RegTrialServing(Base):
+    """시험셋 전 fp16 변환본 시험 서빙 설정. id=1인 행 하나만 둔다(design-changes 16번)."""
+
+    __tablename__ = "reg_trial_serving"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    export_job_id: Mapped[str] = mapped_column(String(20), nullable=False)
+    evaluation_id: Mapped[str] = mapped_column(
+        ForeignKey("reg_evaluations.evaluation_id"), nullable=False
+    )
+    model_dir: Mapped[str] = mapped_column(Text, nullable=False)
+    threshold: Mapped[float] = mapped_column(Float, nullable=False)
+    enabled_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow, nullable=False)
+
+    __table_args__ = (
+        CheckConstraint("id = 1", name="singleton_id"),
+        CheckConstraint("threshold >= 0 AND threshold <= 1", name="threshold_range"),
+    )
+
+
 class RegModel(Base):
     """모델 버전(judge-vN, 7.4.16~20). served_before는 한 번 true가 되면 되돌리지 않는다."""
 
@@ -274,6 +294,7 @@ REGISTRY_TABLES = (
     "reg_train_configs",
     "reg_jobs",
     "reg_evaluations",
+    "reg_trial_serving",
     "reg_models",
     "reg_deployments",
     "reg_eval_slide_chunks",
