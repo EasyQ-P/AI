@@ -10,8 +10,12 @@ from retrieval.prompts import (
 def test_v1_text_is_frozen():
     # 백엔드 worker가 써 온 문구와 같아야 한다. 바꾸려면 llm-only-v2를 새로 만든다.
     assert DEFAULT_LLM_ONLY_VERSION == "llm-only-v1"
-    assert LLM_ONLY_V1.system.startswith("You judge whether lecture evidence answers a student question.")
-    assert '"evidence": [<up to 5 evidence numbers' in LLM_ONLY_V1.system
+    assert LLM_ONLY_V1.system == (
+        "You judge whether lecture evidence answers a student question. Reply with JSON only: "
+        '{"score": <integer 0-100, confidence that the numbered evidence answers the question>, '
+        '"evidence": [<up to 5 evidence numbers that support the answer, best first>]}. '
+        "Opinion questions and questions the evidence does not cover get a low score."
+    )
 
 
 def test_build_numbers_evidence_from_one():

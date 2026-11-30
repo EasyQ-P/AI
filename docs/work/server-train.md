@@ -105,7 +105,7 @@ EOF
 우리 학습 · 변환 · 평가 · 판정 코드를 작은 가짜 모델로 한 바퀴 돌리는 시험도 있다(bge · 데이터 안 씀, 노트북 RTX 4050에서 판정 4~6 ms):
 
 ```bash
-CUDA_VISIBLE_DEVICES=0 python3 -m pytest -q -s trainer/tests/test_torch_gpu.py   # pytest가 없으면 --target .pylib로 설치
+CUDA_VISIBLE_DEVICES=0 python3 -m pytest -q -s trainer/tests/test_torch_gpu.py   # 없으면 python3 -m pip install --target .pylib pytest httpx (httpx는 시험 클라이언트용)
 ```
 
 ## 5. API 다시 켜기 · 호출 도우미
