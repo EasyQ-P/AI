@@ -5,7 +5,7 @@
   답 없는 질문은 plausible_answers가 있는 것만(자를 위치가 필요).
 - 자르기: 답 있음은 정답이 든 문장, 답 없음은 plausible_answers가 가리키는 문장을 가운데 두고
   앞뒤 문장을 번갈아 붙여 --target-words(기본 148단어, 회의안건 B5 추천: 교안 조각 중앙값)에 닿을 때까지 늘린다.
-  bge-m3 기준 --max-tokens(기본 350, 교안 조각 최대치)를 넘는 문장은 붙이지 않는다.
+  bge-m3 기준 --max-tokens(기본 400 = 교안 조각 최대치, 11-27 통일)를 넘는 문장은 붙이지 않는다.
 - 검증 · 시험셋에는 넣지 않는다(split TRAIN 고정).
 
 입력:  data/raw/squad2/train-v2.0.json

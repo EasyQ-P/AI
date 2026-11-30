@@ -8,10 +8,11 @@
   AI Hub 500은 --aihub(aihub_sample.py 결과)로 넣는다. AI Hub가 들어간 결과물도 AI Hub 데이터로 다룬다(3.1.3).
   --aihub 외 입력에 AI Hub 행이 있거나 검증셋에 AI Hub · SQuAD 행이 있으면 멈춘다.
 - validation.jsonl: 검증 쌍(val-480)을 3.3.3 평가 필드의 질문 단위 행으로 바꾼다.
-  candidates(검색 후보 20개) · gold_in_candidates는 검색 모듈이 나온 뒤 채운다(지금은 [] · null).
-  gold_evidence_ids는 질문을 합성한 청크(답변 가능만)로 임시로 넣고, 후보가 정해지면 검수에서 고친다.
-  label_source는 사람 전수 확인 전이라 LLM. 확인 후 LLM_HUMAN으로 바꾼다.
-- 7.4.2 등록에는 test.jsonl, 평가용 교안 조각 파일, 검색 설정 버전(rc-vN)도 필요하다.
+  이 파일은 초안이다: candidates는 [], gold_in_candidates는 null, gold_evidence_ids는 질문을 합성한 청크,
+  label_source는 LLM. 최종 검증셋은 검색 후보(rc-vN)에 검수 결과(val_review.py)와 정답 근거(val_gold.py)를
+  반영해 따로 만든다(11-29, data/interim/review/val-480/final).
+- 7.4.2 등록에는 평가용 교안 조각 파일(+ meta.json)과 검색 설정 버전(rc-vN)이 필요하고, test.jsonl은 선택이다
+  (시험셋 없으면 탐색 학습만, design-changes 9번). 등록 폴더 조립은 make_upload.py.
 
 사용:
     uv run python scripts/data/build_splits.py --name ds-draft-1 \
