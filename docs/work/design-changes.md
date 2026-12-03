@@ -222,6 +222,7 @@
   - `reg_deployments`에 정식 배포 이력이 하나라도 생기면 정식 배포가 항상 시험 서빙보다 우선한다.
 - **이유:** 시험셋이 아직 준비되지 않아 정식 등록 · 배포를 할 수 없다. 그 전에 팀과 backend 연동, 지연 시간, GPU 메모리, 실제 질문에 대한 답변을 확인한다.
 - **영향:** backend 변경은 없다. 시험 서빙 중 `/health`는 `mode=CUSTOM`, `serving_version=export-NNNN`을 보인다. 서비스 로그의 `model_version=export-NNNN`은 `model_versions`에 없는 값이라 null로 저장되며, worker가 이미 처리한다.
+- **7.4.21(12/3 구현):** 정식 배포 이력이 없으면 `/health`와 같은 기준으로 시험 서빙(`mode=CUSTOM`, `serving_version=export-NNNN`, 시험 서빙 τ, `deployed_at`=켠 시각) 또는 LLM_ONLY(모두 null)를 돌려준다. 이때 `previous_version` · `llm_only_threshold` · `llm_model_id` · `llm_prompt_version`은 null이다. 정해 준 값이 없기 때문이며, 서비스는 첫 배포 전에 자기 설정값(τ_LLM 70 · `claude-sonnet-5-5` · `llm-only-v1`)을 쓴다(backend `qa.serving`이 이미 그렇게 처리).
 - **끝내는 조건:** 정식 배포 이력이 생기면 `DELETE /trial-serving`으로 시험 서빙을 끈다. 이후 필요가 없어지면 이 기능과 제어 API를 제거할 수 있다.
 
 ---

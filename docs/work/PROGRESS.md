@@ -125,6 +125,13 @@
     - 마이그레이션 `c3a91e5f0b27`: `reg_evaluations.test_set_version` null 허용
     - torch 부분(`export/torch_backend.py` · `torch_scorer.py`)은 CI에서 시험 안 됨 → 11/30 노트북 GPU에서 확인(아래 6-4)
     - 남은 것(시험셋 나온 뒤, C): 시험셋 지표 + 95% CI, 베이스라인 3종, 7.4.14 비교, 7.4.16 등록, `auto_pipeline=true`, 추론 서버(:8001)
+  - [x] 6-5. 모델 조회 · 메모 · 삭제(7.4.17~20) · 서빙 설정 조회(7.4.21) (12/3, 브랜치 `feature/models-deployment-read`, Claude) — 시험셋 없이 되는 부분을 먼저(backend SYNC가 7.4.17 · 7.4.21을 1시간마다 부르는데 600이었다)
+    - 7.4.17: `status` 없으면 DELETED까지 전부(서비스 SYNC가 목록에 없는 버전을 DELETED로 바꿈), 최신순. 지표는 등록 manifest.metrics → 없으면 그 평가 metrics. `serving`은 마지막 reg_deployments가 CUSTOM이고 같은 버전일 때
+    - 7.4.18: manifest(+model_version) · roc_points · baselines는 평가에서, train_curve는 model_version이 같은 학습 작업 → 없으면 평가 대상 export 작업 result의 train_job_id
+    - 7.4.19: 메모만(500자, 넘으면 603). 7.4.20: 마지막 서빙 설정의 serving_version · previous_version은 610, 이미 DELETED면 그대로 200, 레지스트리를 DELETED로 커밋한 뒤 `DATA_ROOT/models` 안 패키지 폴더만 지움(밖이면 안 지움, `package_removed`)
+    - 7.4.21: 정식 배포 행이 있으면 그 행 그대로, 없으면 시험 서빙 또는 LLM_ONLY(τ_LLM · 모델 ID · 프롬프트 null, design-changes 16번에 적음)
+    - 공용 `app.serving.latest_deployment` 추가. 시험 `trainer/tests/test_models_api.py`(10개)
+    - 7.4.16 등록 · 7.4.22 전환 · 7.4.23 롤백은 여전히 600(시험셋 · 등록 모델 필요)
   - [x] 6-4. 노트북 GPU로 torch 코드 확인(11/30, 브랜치 `feature/torch-gpu-check`, Claude): `trainer/tests/test_torch_gpu.py`
     - 환경: RTX 4050 Laptop 6GB, Python 3.9 + torch 2.1.2+cu121 + transformers 4.46.3 + numpy 1.26.4(서버와 같은 조합). 가상환경은 레포 밖 임시 폴더(SQLAlchemy의 greenlet은 3.9용 바이너리가 있는 `<3.2`)
     - 모델은 내려받지 않고 작은 XLM-RoBERTa(무작위, 단어 단위 토크나이저)를 테스트가 직접 만듦 → API로 학습(fp16 autocast · GradScaler, 2에폭) → fp16 변환 · 지연 p95 → 검증셋 평가까지 실제 작업 프로세스로 통과. 체크포인트 fp32 · 변환본 fp16 저장, fp32 · fp16 점수 차 < 0.05, 600단어 근거 자르기 확인

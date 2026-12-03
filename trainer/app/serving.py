@@ -30,10 +30,15 @@ class ServingTarget:
 LLM_ONLY = ServingTarget("LLM_ONLY", None, None, None)
 
 
-def current_serving(session: Session) -> ServingTarget:
-    deployment = session.scalars(
+def latest_deployment(session: Session) -> Optional[RegDeployment]:
+    """정식 서빙 설정 이력의 마지막 행(현재 설정). 정식 배포를 한 번도 안 했으면 None."""
+    return session.scalars(
         select(RegDeployment).order_by(RegDeployment.deployment_seq.desc()).limit(1)
     ).first()
+
+
+def current_serving(session: Session) -> ServingTarget:
+    deployment = latest_deployment(session)
     if deployment is not None:
         if deployment.mode != "CUSTOM":
             return LLM_ONLY
