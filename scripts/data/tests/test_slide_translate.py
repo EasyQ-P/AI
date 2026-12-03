@@ -108,3 +108,13 @@ def test_redo_without_cap(tmp_path):
     assert all("max_chars" not in r and r["retry_reason"] == "상한 때문에 줄임" for r in rows)
     with pytest.raises(ValueError, match="입력에 없는"):
         st.redo(batch, ["Z9"], "x")
+
+
+def test_inputs_from_chunks_filters_lectures():
+    chunks = [{"lecture_id": "6.172_F18_L02", "source_key": "a", "page_no": 1, "text": "abc"},
+              {"lecture_id": "6.172_F18_L03", "source_key": "b", "page_no": 2, "text": "de"}]
+    rows = st.inputs_from_chunks(chunks, ["6.172_F18_L02"], count)
+    assert rows == [{"evidence_id": "a", "lecture_id": "6.172_F18_L02", "course_id": "6.172_F18", "page_no": 1,
+                     "evidence_text": "abc", "en_tokens": 3}]
+    with pytest.raises(ValueError, match="조각이 없는 강의"):
+        st.inputs_from_chunks(chunks, ["6.172_F18_L09"], count)

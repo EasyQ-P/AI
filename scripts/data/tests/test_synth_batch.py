@@ -235,3 +235,12 @@ def test_balanced_select_equal_and_redistributes():
     assert [r["evidence_id"] for r in got] == [r["evidence_id"] for r in balanced_select(rows, 20, 3, set())]
     assert Counter(r["course_id"] for r in balanced_select(rows, 9, 3, set())) == Counter(
         {"A_S1": 3, "B_F2": 3, "C_S3": 3})
+
+
+def test_validate_output_no_opinion():
+    import synth_batch as sb
+    row = {"evidence_id": "e", "ko_text": "한국어", "questions": [
+        {"gen_method": "ANSWERABLE", "question_text": "질문 하나예요", "question_type": "개념"},
+        {"gen_method": "OUT_OF_SCOPE", "question_text": "질문 둘이에요", "question_type": "방법"}]}
+    assert sb.validate_output(row, no_opinion=True) == []
+    assert any("gen_method" in e for e in sb.validate_output(row))

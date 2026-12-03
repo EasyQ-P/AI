@@ -41,7 +41,8 @@ DEFAULT_PROMPTS = {"rewrite": "ko_rewrite_v1", "questions": "question_synth_v3_1
 DEFAULT_SLIDE_PROMPT = "question_synth_slides_v1"
 # 질문 15~35자 검사를 하지 않는 옛 프롬프트(그 뒤 프롬프트는 모두 검사)
 LOOSE_LEN_PROMPTS = {"question_synth_v1"}
-SPLIT_OF = {"6.006_S20": "TRAIN", "6.046J_S15": "TRAIN", "6.034_F10": "TRAIN", "6.0001_F16": "VALIDATION"}
+SPLIT_OF = {"6.006_S20": "TRAIN", "6.046J_S15": "TRAIN", "6.034_F10": "TRAIN", "6.0001_F16": "VALIDATION",
+            "6.172_F18": "TEST"}
 
 LABEL_OF = {"ANSWERABLE": "ANSWERABLE", "OUT_OF_SCOPE": "INSUFFICIENT_EVIDENCE", "OPINION": "OPINION"}
 QUESTION_TYPES = {"개념", "방법", "이유", "비교", "예시", "운영", "의견"}
@@ -237,7 +238,8 @@ def english_term_ratio(text: str) -> float:
     return sum(bool(ALPHA_RE.search(w)) for w in words) / len(words) if words else 0.0
 
 
-def validate_output(row: dict, strict_len: bool = False, need_ko_text: bool = True) -> list[str]:
+def validate_output(row: dict, strict_len: bool = False, need_ko_text: bool = True,
+                    no_opinion: bool = False) -> list[str]:
     """LLM 출력 1행의 형식 오류 목록. 비어 있으면 통과. 교안(slides)은 ko_text가 없다(need_ko_text=False)."""
     errs = []
     if not row.get("evidence_id"):
@@ -248,7 +250,9 @@ def validate_output(row: dict, strict_len: bool = False, need_ko_text: bool = Tr
         return errs
     qs = row.get("questions") or []
     methods = [q.get("gen_method") for q in qs]
-    if sorted(methods) != sorted(LABEL_OF):
+    # no_opinion: 시험셋은 의견 질문을 팀이 직접 쓰므로(설계 3.3.4) 답변 가능 · 근거 부족 2개만 만든다.
+    expected = sorted(m for m in LABEL_OF if not (no_opinion and m == "OPINION"))
+    if sorted(methods) != expected:
         errs.append(f"gen_method 구성이 다름: {methods}")
     for q in qs:
         if not HANGUL_RE.search(q.get("question_text", "")):
@@ -378,6 +382,7 @@ def cmd_prepare(args) -> None:
         "prompts": {"rewrite": None if slides else args.rewrite_prompt, "questions": question_prompt},
         "source_evidence_ids": [c["evidence_id"] for c in picked],
         "model": None,
+        "no_opinion": bool(args.no_opinion),
     }
     (out / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
     kind = "교안 조각" if slides else "청크"
@@ -391,13 +396,14 @@ def cmd_ingest(args) -> None:
     batch_meta = json.loads((out / "meta.json").read_text(encoding="utf-8"))
     strict = batch_meta.get("prompts", {}).get("questions") not in LOOSE_LEN_PROMPTS
     need_ko = batch_meta.get("source", "transcript") != "slides"
+    no_opinion = bool(batch_meta.get("no_opinion"))
     errors, pairs, skipped, no_content = {}, [], [], []
     for row in rows:
         eid = row.get("evidence_id")
         if eid not in src:
             errors[str(eid)] = ["입력에 없는 evidence_id"]
             continue
-        if errs := validate_output(row, strict_len=strict, need_ko_text=need_ko):
+        if errs := validate_output(row, strict_len=strict, need_ko_text=need_ko, no_opinion=no_opinion):
             errors[eid] = errs
             continue
         if row.get("content") is False:
@@ -451,6 +457,8 @@ def main() -> None:
     p.add_argument("--chunks", type=Path, default=Path("data/interim/mit_ocw/chunks"))
     p.add_argument("--exclude", nargs="*", default=[], help="뺄 lecture_id (예: 예비 샘플에 쓴 강의)")
     p.add_argument("--rewrite-prompt", default=DEFAULT_PROMPTS["rewrite"])
+    p.add_argument("--no-opinion", action="store_true",
+                   help="의견 질문 없이 답변 가능 · 근거 부족 2개만(시험셋: 의견은 팀이 직접 씀, 설계 3.3.4)")
     p.add_argument("--question-prompt", default=None,
                    help=f"기본값: transcript {DEFAULT_PROMPTS['questions']}, slides {DEFAULT_SLIDE_PROMPT}")
     i = sub.add_parser("ingest")

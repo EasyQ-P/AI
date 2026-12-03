@@ -15,6 +15,7 @@ LLM 호출은 이 스크립트 밖에서 한다(Sonnet, synth_batch.py와 같은
 - build: 검사를 통과한 번역으로 한국어 교안 쌍(ko_pairs.jsonl)을 만든다. 학습셋의 OCW 교안 쌍마다
   pair_id · evidence_id 끝에 ':ko', evidence_text = 번역본, evidence_lang = ko. 나머지 필드(라벨 등)는 그대로.
   ds-v2 = (서버의) ds-v1 train.jsonl + ko_pairs.jsonl. AI Hub가 없으므로 PC에서 만들어 올린다.
+- prepare-chunks: 평가용 교안 조각 파일(es)에서 고른 강의 조각만 번역 입력으로(시험셋 6.172 교안, --lectures).
 - redo: 고른 조각만 상한 없이 다시 번역할 입력(redo.jsonl)을 만든다(--ids, --reason). 출력은 retry_outN.jsonl로
   써서 check가 앞 번역을 덮게 한다. 상한 때문에 표현을 줄였거나 규칙을 어긴 조각을 고칠 때 쓴다.
 - sample: 사람 확인표(엑셀). 무작위 조각 n개 + 어려운 오답 쌍 m개(질문 · 영어 원문 · 번역을 나란히).
@@ -135,6 +136,43 @@ def prepare(train_path: Path, batch: Path, part_size: int, max_chars: int | None
         "tokenizer": tokenizer, "max_tokens": MAX_TOKENS, "max_chars": max_chars,
         "chunks": len(rows), "parts": len(parts),
         "pairs": len(pairs), "hard_negative_pairs": sum(bool(r["is_hard_negative"]) for r in pairs),
+        "en_tokens": {"sum": sum(r["en_tokens"] for r in rows), "max": max(r["en_tokens"] for r in rows),
+                      "over_350": sum(r["en_tokens"] > 350 for r in rows)},
+    }
+    write_json(batch / "meta.json", meta)
+    return meta
+
+
+def inputs_from_chunks(chunks: list[dict], lectures: list[str], count) -> list[dict]:
+    """평가용 교안 조각 파일(es, eval_reference_chunks.jsonl)에서 고른 강의 조각만 번역 입력으로.
+
+    시험셋 6.172 교안 번역용(11-28 ai-2 회신: 시험 교안만 한국어). evidence_id = source_key.
+    """
+    want = set(lectures)
+    rows = [{"evidence_id": c["source_key"], "lecture_id": c["lecture_id"],
+             "course_id": c.get("course_id") or c["lecture_id"].rsplit("_", 1)[0], "page_no": c["page_no"],
+             "evidence_text": c["text"], "en_tokens": count(c["text"])}
+            for c in chunks if c["lecture_id"] in want]
+    if missing := sorted(want - {r["lecture_id"] for r in rows}):
+        raise ValueError(f"조각이 없는 강의: {missing}")
+    if dup := [k for k, n in Counter(r["evidence_id"] for r in rows).items() if n > 1]:
+        raise ValueError(f"source_key 중복: {dup[:5]}")
+    return rows
+
+
+def prepare_chunks(chunks_path: Path, lectures: list[str], batch: Path, part_size: int, tokenizer: str) -> dict:
+    if (batch / "input.jsonl").exists():
+        raise FileExistsError(f"{batch}/input.jsonl이 이미 있음(진행 중인 배치일 수 있어 덮어쓰지 않는다)")
+    rows = inputs_from_chunks(read_jsonl(chunks_path), lectures, TokenCounter(tokenizer).count)
+    write_jsonl(batch / "input.jsonl", rows)
+    parts = [rows[i:i + part_size] for i in range(0, len(rows), part_size)]
+    for k, part in enumerate(parts, 1):
+        write_jsonl(batch / "parts" / f"in_{k:02d}.jsonl", part)
+    (batch / "TASK.md").write_text(TASK.format(batch=batch.name, prompt=PROMPT), encoding="utf-8", newline="\n")
+    meta = {
+        "batch_id": batch.name, "created": dt.date.today().isoformat(), "prompt": PROMPT,
+        "chunks_file": str(chunks_path), "lectures": lectures, "tokenizer": tokenizer, "max_tokens": MAX_TOKENS,
+        "chunks": len(rows), "parts": len(parts), "by_lecture": dict(Counter(r["lecture_id"] for r in rows)),
         "en_tokens": {"sum": sum(r["en_tokens"] for r in rows), "max": max(r["en_tokens"] for r in rows),
                       "over_350": sum(r["en_tokens"] > 350 for r in rows)},
     }
@@ -309,7 +347,7 @@ def sample(train_path: Path, batch: Path, n: int, m: int, seed: int, include: li
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("prepare", "check", "build", "sample", "redo"):
+    for name in ("prepare", "prepare-chunks", "check", "build", "sample", "redo"):
         p = sub.add_parser(name)
         p.add_argument("--batch", default=DEFAULT_BATCH, help="data/interim/synth 아래 배치 이름")
         p.add_argument("--tokenizer", default=TOKENIZER)
@@ -318,6 +356,10 @@ def main() -> None:
         if name == "prepare":
             p.add_argument("--part-size", type=int, default=50)
             p.add_argument("--max-chars", type=int, default=DEFAULT_MAX_CHARS)
+        if name == "prepare-chunks":
+            p.add_argument("--chunks", type=Path, required=True, help="eval_reference_chunks.jsonl(es)")
+            p.add_argument("--lectures", nargs="+", required=True)
+            p.add_argument("--part-size", type=int, default=50)
         if name == "redo":
             p.add_argument("--ids", nargs="+", required=True)
             p.add_argument("--reason", required=True)
@@ -331,6 +373,8 @@ def main() -> None:
 
     if args.cmd == "prepare":
         result = prepare(args.train, batch, args.part_size, args.max_chars, args.tokenizer)
+    elif args.cmd == "prepare-chunks":
+        result = prepare_chunks(args.chunks, args.lectures, batch, args.part_size, args.tokenizer)
     elif args.cmd == "check":
         result = check(batch, args.tokenizer)
         result = {k: v for k, v in result.items() if k != "length_suspicious"} | {
