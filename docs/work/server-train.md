@@ -4,7 +4,7 @@
 > **데이터 내용은 화면에 찍지 않는다.** 아래 명령은 건수 · 버전 · 학습 곡선 숫자만 보여 준다.
 > AI Hub가 들어간 업로드 폴더(`upload/ds-draft-5-inputs` · `ds-draft-5`)는 `cat` · `head` · 복사하지 않는다(등록 API가 서버 안에서만 읽는다).
 
-순서: 0 GPU 확인 → 1 코드 · DB 올리기 → 2 transformers 설치 → 3 모델 내려받기 → 4 GPU 점검 → 5 API 다시 켜기 → 6 데이터셋 등록 → 7 시험 학습(1 에폭 · 시드 1개) → 8 본 학습 → 9 변환 · 검증 평가 → 10 판정 추론(8001) · 시험 서빙
+순서: 0 GPU 확인 → 1 코드 · DB 올리기 → 2 패키지 확인 → 3 모델 내려받기 → 4 GPU 점검 → 5 API 다시 켜기 → 6 데이터셋 등록 → 7 시험 학습(1 에폭 · 시드 1개) → 8 본 학습 → 9 변환 · 검증 평가 → 10 판정 추론(8001) · 시험 서빙
 
 ---
 
@@ -17,7 +17,7 @@ ss -ltn | grep -E ':(8000|8001)\b'
 df -h /home
 ```
 
-학과 서버 가이드대로 GPU는 한 장만 쓴다. 남이 쓰고 있는 번호가 있으면 다른 번호를 `.env`의 `GPU_DEVICE`에 적는다.
+학과 서버 가이드대로 t26112는 **GPU 0번만** 쓴다(`.env`의 `GPU_DEVICE=0`). 0번을 다른 프로세스가 쓰고 있으면 다른 번호로 바꾸지 말고 기다리거나 멈춘다.
 학습 작업 프로세스에만 `CUDA_VISIBLE_DEVICES=<GPU_DEVICE>`가 붙는다.
 
 ## 1. 코드 · 레지스트리 DB 올리기
@@ -27,8 +27,7 @@ cd /home/t26112/easyq-ai
 git fetch
 git checkout dev
 git pull
-source easyq-env.sh                      # PYTHONPATH (server-setup.md 4번)
-python3 -m pip install --target .pylib -r trainer/requirements-server.txt   # 바뀐 게 없으면 금방 끝남
+source easyq-env.sh                      # PYTHONPATH · USE_TF=0 (server-setup.md 4번)
 python3 -m alembic -c trainer/alembic.ini upgrade head
 python3 -m alembic -c trainer/alembic.ini current      # 12/1 기준 a7d4e2c9b1f0 (head)
 ```
@@ -41,27 +40,21 @@ kill "$(cat /home/t26112/easyq-data/api.pid)" && rm /home/t26112/easyq-data/api.
 
 다시 켜기는 모델을 받은 뒤 5번에서 `HF_HUB_OFFLINE=1`을 넣고 한다.
 
-## 2. transformers 설치
+## 2. 패키지 확인 (직접 설치하지 않음)
 
-`--target`은 의존 패키지를 모두 `.pylib`에 새로 깐다. 그대로 두면 numpy 2.x가 깔려, 서버 torch 2.1.2(numpy 1.x로 빌드)가
-"compiled using NumPy 1.x cannot run in NumPy 2" 오류를 낸다. **서버에 이미 있는 numpy 버전으로 묶는다.**
+transformers는 서버에 있는 4.57.2를 그대로 쓴다. torch 2.1.2에서는 그대로 import되지 않고(torch 2.2 이름 사용),
+어휘가 큰 토크나이저를 로컬 폴더에서 불러오면 오류가 나는 버그가 있어 `trainer/modules/hf_compat.py`가 맞춰 준다
+(우리 코드는 transformers를 이 모듈을 거쳐서만 가져온다). 12/3 서버에서 bge로 불러오기 · 학습 1스텝 · fp16 · 지연까지 확인했다.
 
 ```bash
-cd /home/t26112/easyq-ai
-python3 -c "import numpy, torch; print('numpy', numpy.__version__, 'torch', torch.__version__)"
-python3 -c "import numpy; print('numpy==' + numpy.__version__)" > /tmp/easyq-constraints.txt
-
-# 먼저 무엇이 깔릴지만 본다(아무것도 안 바뀜)
-python3 -m pip install --dry-run --target .pylib -c /tmp/easyq-constraints.txt -r trainer/requirements-gpu-server.txt
-# "Would install ... transformers-4.46.3 tokenizers-... safetensors-... huggingface-hub-... numpy-<서버와 같은 버전>" 확인
-
-python3 -m pip install --target .pylib -c /tmp/easyq-constraints.txt -r trainer/requirements-gpu-server.txt
-rm /tmp/easyq-constraints.txt
-
-python3 -c "import numpy, torch, transformers, tokenizers, safetensors; print(numpy.__version__, torch.__version__, transformers.__version__, torch.cuda.is_available())"
+cd /home/t26112/easyq-ai && source easyq-env.sh
+python3 -c "import pydantic_settings, alembic, mako; print('관리자 설치 ok')"
+python3 -c "import modules.hf_compat, transformers, torch; print(transformers.__version__, torch.__version__, torch.cuda.is_available())"
 ```
 
 ## 3. 기반 모델 내려받기 (약 2.3 GB, Apache-2.0)
+
+**12/3에 받아 두었다**(`_srv/srv-bge.sh`, model.safetensors 2.27 GB). 다시 받을 필요 없다.
 
 한 번만 받아 `DATA_ROOT/models/base/`에 두고, 학습은 이 폴더만 본다(학습 중 외부 접속 없음, 다시 받지 않음).
 safetensors · 토크나이저 · 설정 파일만 받는다(같은 가중치의 `.bin`은 받지 않는다).
@@ -87,9 +80,9 @@ ls /home/t26112/easyq-data/models/base/bge-reranker-v2-m3   # model.safetensors 
 ```bash
 CUDA_VISIBLE_DEVICES=0 HF_HUB_OFFLINE=1 python3 - <<'EOF'
 import time, torch
-from transformers import AutoModelForSequenceClassification, AutoTokenizer
+from modules.hf_compat import AutoModelForSequenceClassification, load_tokenizer
 p = "/home/t26112/easyq-data/models/base/bge-reranker-v2-m3"
-tok = AutoTokenizer.from_pretrained(p)
+tok = load_tokenizer(p)
 model = AutoModelForSequenceClassification.from_pretrained(p, num_labels=1).cuda().eval()
 x = tok(["what is a heap?"] * 20, ["a heap is a tree-based structure."] * 20, truncation="only_second",
         max_length=512, padding=True, return_tensors="pt").to("cuda")
@@ -100,12 +93,12 @@ print("logits", tuple(out.shape), "ms", round((time.time() - t) * 1000, 1),
 EOF
 ```
 
-`logits (20, 1)`이 나오면 된다. `CUDA_VISIBLE_DEVICES`는 0번에서 확인한 빈 GPU 번호로 바꾼다.
+`logits (20, 1)`이 나오면 된다. GPU는 0번만 쓴다(0번이 바쁘면 기다린다).
 
 우리 학습 · 변환 · 평가 · 판정 코드를 작은 가짜 모델로 한 바퀴 돌리는 시험도 있다(bge · 데이터 안 씀, 노트북 RTX 4050에서 판정 4~6 ms):
 
 ```bash
-CUDA_VISIBLE_DEVICES=0 python3 -m pytest -q -s trainer/tests/test_torch_gpu.py   # 없으면 python3 -m pip install --target .pylib pytest httpx (httpx는 시험 클라이언트용)
+CUDA_VISIBLE_DEVICES=0 python3 -m pytest -q -s trainer/tests/test_torch_gpu.py   # 서버에 pytest가 없으면 건너뛴다(직접 설치하지 않음)
 ```
 
 ## 5. API 다시 켜기 · 호출 도우미
@@ -224,7 +217,8 @@ api POST /judgments '{"request_id": "t-1", "question": "what is a heap?", "candi
 
 | 증상 | 원인 · 조치 |
 |---|---|
-| `compiled using NumPy 1.x cannot run in NumPy 2` | 2번 numpy 고정을 빼고 설치했다. `.pylib/numpy*`를 지우고 2번을 다시 |
+| `torch.utils._pytree has no attribute 'register_pytree_node'` | transformers를 `modules.hf_compat`을 거치지 않고 바로 불러왔다. `from modules.hf_compat import ...`로 바꾼다 |
+| `'dict' object has no attribute 'model_type'` | transformers 4.57.2 토크나이저 버그. `AutoTokenizer` 대신 `hf_compat.load_tokenizer`를 쓴다 |
 | `CUDA out of memory` | `config_override`에 `{"batch_size": 8, "grad_accum": 4}`(실효 배치 32 유지). 그래도 나면 다른 사람이 같은 GPU를 쓰는지 0번 확인 |
 | 작업이 바로 FAILED, `OSError ... bge-reranker-v2-m3` | 5번 기반 모델 경로 PUT을 안 했거나 경로 오타. `HF_HUB_OFFLINE=1`이라 이름으로는 못 받는다 |
 | 609 | 이미 GPU 작업이 돈다. `api GET "/jobs?status=RUNNING"` |

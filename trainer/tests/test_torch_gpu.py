@@ -11,7 +11,8 @@ from pathlib import Path
 import pytest
 
 torch = pytest.importorskip("torch")
-pytest.importorskip("transformers")
+# transformers는 hf_compat을 거쳐 불러온다(학과 서버 torch 2.1 호환 처리가 먼저 돌아야 한다)
+pytest.importorskip("modules.hf_compat")
 if not torch.cuda.is_available():
     pytest.skip("CUDA not available", allow_module_level=True)
 
@@ -19,6 +20,7 @@ from safetensors import safe_open  # noqa: E402
 from test_export_eval import KEY, wait_done  # noqa: E402
 from train_fakes import write_dataset  # noqa: E402
 
+from app.core.config import get_settings  # noqa: E402
 from app.db.models import RegDataset  # noqa: E402
 from modules.inference import JudgeEngine, Target  # noqa: E402
 from modules.inference.torch_scorer import TorchScorer, TorchScorerFactory  # noqa: E402
@@ -51,8 +53,11 @@ def build_tiny_model(directory: Path) -> Path:
 
 
 @pytest.fixture
-def client(api, tmp_path):
+def client(api, tmp_path, monkeypatch):
     test_client, factory = api  # 작업 실행기 기본 핸들러 = 실제 torch 코드
+    # 시험마다 DATA_ROOT를 따로 쓴다. 공용 임시 DATA_ROOT에는 다른 시험이 남긴 exports/export-0001이 있어 겹친다.
+    monkeypatch.setenv("DATA_ROOT", str(tmp_path / "data"))
+    get_settings.cache_clear()
     dataset_dir = write_dataset(tmp_path / "ds-v1")
     with factory() as session:
         session.add(RegDataset(
@@ -61,7 +66,8 @@ def client(api, tmp_path):
             test_set_version=None, eval_slide_version="es-v1", storage_uri=str(dataset_dir), change_note="test",
         ))
         session.commit()
-    return test_client, build_tiny_model(tmp_path / "tiny-model")
+    yield test_client, build_tiny_model(tmp_path / "tiny-model")
+    get_settings.cache_clear()  # 다음 시험은 원래 DATA_ROOT로 다시 읽는다
 
 
 def test_train_export_evaluate_with_torch(client):

@@ -4,8 +4,8 @@ import time
 from pathlib import Path
 
 import torch
-from transformers import AutoModelForSequenceClassification, AutoTokenizer
 
+from modules.hf_compat import AutoModelForSequenceClassification, load_tokenizer
 from modules.inference.torch_scorer import TorchScorer
 
 WARMUP = 5
@@ -19,7 +19,7 @@ class TorchExportBackend:
         model = AutoModelForSequenceClassification.from_pretrained(str(checkpoint_dir), torch_dtype=torch.float32)
         model = model.half()
         model.save_pretrained(str(output_dir), safe_serialization=True)
-        AutoTokenizer.from_pretrained(str(checkpoint_dir)).save_pretrained(str(output_dir))
+        load_tokenizer(checkpoint_dir).save_pretrained(str(output_dir))
         del model
 
     def latencies_ms(self, model_dir: Path, n_pairs: int, repeats: int) -> list[float]:
