@@ -14,8 +14,8 @@ from pathlib import Path
 from typing import Callable, Optional
 
 import torch
-from transformers import AutoModelForSequenceClassification, AutoTokenizer, get_linear_schedule_with_warmup
 
+from modules.hf_compat import AutoModelForSequenceClassification, get_linear_schedule_with_warmup, load_tokenizer
 from modules.train.pairs import Pair
 
 SCORE_BATCH = 64
@@ -35,7 +35,7 @@ class TorchSeedRun:
         self.use_amp = bool(config["mixed_precision"]) and self.device.type == "cuda"
 
         source = init_from or config["base_model"]
-        self.tokenizer = AutoTokenizer.from_pretrained(source)
+        self.tokenizer = load_tokenizer(source)
         self.model = AutoModelForSequenceClassification.from_pretrained(source, num_labels=1).to(self.device)
 
         groups = [

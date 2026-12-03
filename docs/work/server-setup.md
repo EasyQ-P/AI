@@ -6,10 +6,10 @@
 | 위치 | 경로 |
 |---|---|
 | 코드 | `/home/t26112/easyq-ai` (git clone) |
-| 파이썬 패키지 | `/home/t26112/easyq-ai/.pylib` (`pip --target`, 아래 이유) |
+| 파이썬 패키지 | 서버 시스템 패키지 그대로(직접 설치하지 않음, 아래 2번) |
 | 데이터 · 장부 · 로그 | `/home/t26112/easyq-data` (`DATA_ROOT`, design-changes 4번) |
 
-**왜 `pip --user`가 아니라 `--target`인가:** `--user`는 `~/.local`에 깔려 같은 계정의 모든 파이썬에 적용된다. 팀 공용 계정이라 다른 사람 코드의 fastapi · pydantic 버전이 바뀔 수 있다. `--target`은 우리 폴더에만 깔리고 `PYTHONPATH`로 우리 프로세스만 쓴다. 서버에 있는 torch는 그대로 보인다.
+**패키지는 직접 설치하지 않는다(2026-12-03 결정).** 학과 서버 가이드는 가상환경을 금지하고 필요한 패키지를 서버 관리 학생에게 요청하게 한다. `pip --user` · `pip --target .pylib`도 쓰지 않는다.
 
 ---
 
@@ -34,11 +34,16 @@ git checkout dev
 
 이미 있으면 `cd /home/t26112/easyq-ai && git pull`.
 
-## 2. 패키지 설치
+## 2. 패키지 확인 (설치는 관리자)
+
+서버에 없는 것은 `pydantic-settings 2.2.1` · `alembic 1.14.1` · `Mako 1.3.12` 셋뿐이다(12/3 관리자에게 요청).
+나머지(fastapi 0.110.1 · pydantic 2.6.4 · SQLAlchemy 2.0.29 · uvicorn 0.29.0 · torch 2.1.2 · transformers 4.57.2 · tokenizers 0.22.1 ·
+safetensors 0.4.3 · huggingface-hub 0.36.0)는 서버에 있는 것을 쓴다. 이 버전 조합으로 노트북에서 전체 시험이 통과했다.
+transformers 4.57.2는 torch 2.1에서 그대로는 import가 안 되고 토크나이저 버그도 있어, `trainer/modules/hf_compat.py`가 맞춰 준다.
+서버 버전은 `trainer/pyproject.toml` 최소 버전(로컬 · CI 기준)보다 낮다. 서버는 uv 없이 돌리므로 예외로 둔다(design-changes 1번).
 
 ```bash
-cd /home/t26112/easyq-ai
-python3 -m pip install --target .pylib -r trainer/requirements-server.txt
+python3 -c "import pydantic_settings, alembic, mako; print('ok')"   # 관리자 설치 확인
 ```
 
 ## 3. 데이터 폴더 · 설정
@@ -74,7 +79,8 @@ printf 'TRAINER_API_KEY=%s\n' "$(python3 -c 'import secrets; print(secrets.token
 
 ```bash
 cd /home/t26112/easyq-ai
-export PYTHONPATH=/home/t26112/easyq-ai/.pylib:/home/t26112/easyq-ai/trainer:/home/t26112/easyq-ai/retrieval/src
+export PYTHONPATH=/home/t26112/easyq-ai/trainer:/home/t26112/easyq-ai/retrieval/src
+export USE_TF=0   # 서버에 TensorFlow가 깔려 있어 transformers가 같이 불러오지 않게 한다
 ```
 
 매번 치기 싫으면 `~/.bashrc`에 넣지 말고(공용 계정) `easyq-env.sh` 파일로 두고 `source easyq-env.sh`.

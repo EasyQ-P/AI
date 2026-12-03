@@ -115,7 +115,7 @@
     - `job.py` `run_train_job`(작업 실행기 `DEFAULT_HANDLERS["train"]`), `config.py` 기본값 · 범위
     - API: 7.4.7(202, request_id 멱등, 데이터셋 없음 613 · ARCHIVED 603 · 범위 밖 603 · init_from은 DATA_ROOT 안 폴더만, **auto_pipeline=true는 시험셋 없으면 603, 있으면 600 미구현**) · 7.4.8(`metrics` · `deployable`은 result에서, `error_code`는 fault 코드) · 7.4.9(**중단 접수만 하고 CANCELLED 응답**, 실제 상태는 7.4.8 — C10 이렇게 정함) · 7.4.10 · 7.4.11(보낸 키만 바꿈, 이력 행 보존)
     - 테스트: `test_train_module.py` · `test_train_api.py`(가짜 백엔드 `tests/train_fakes.py`로 실제 작업 프로세스까지)
-  - [ ] 6-2. 학과 서버 첫 학습 → 시험 서빙: **`docs/work/server-train.md`** 순서대로(transformers 4.46.3을 서버 numpy로 묶어 `.pylib`에 설치 → bge-reranker-v2-m3를 `DATA_ROOT/models/base/`에 받기 → GPU 점검 · `test_torch_gpu.py` → 데이터셋 등록 → 시험 학습 1 에폭 · 시드 1개 → 본 학습 → 9 변환 · 검증 평가 → 10 8001 · 시험 서빙). 코드는 모두 dev에 있음. **학과 서버 복구 대기(12/1)**
+  - [ ] 6-2. 학과 서버 첫 학습 → 시험 서빙: **`docs/work/server-train.md`** 순서대로(**12/3 바뀜: 직접 설치 안 함.** 서버 패키지 그대로 + `modules/hf_compat.py`, 관리자에게 pydantic-settings · alembic · Mako 요청 → bge-reranker-v2-m3 받기(**12/3 끝**) → GPU 점검 → 데이터셋 등록 → 시험 학습 1 에폭 · 시드 1개 → 본 학습 → 9 변환 · 검증 평가 → 10 8001 · 시험 서빙). 코드는 모두 dev에 있음. **학과 서버 복구 대기(12/1)**
   - [x] 6-3. fp16 변환 · 검증셋 평가 코드(11/30, 브랜치 `feature/export-eval`, Claude)
     - `modules/export`: `export_fp16`(fp32 체크포인트 → `.half()` → `{DATA_ROOT}/exports/{export-NNNN}/model.safetensors` + 토크나이저), `measure_latency`(질문 1 + 후보 20, 예열 5, 50회, nearest-rank p95, GPU만), sha256, `export_meta.json`
     - `modules/evaluate.evaluate_validation`: 검증셋을 fp32 · fp16으로 채점 → 질문 단위 AUC(후보 최고 로짓 → 시그모이드) 둘, 하락 = fp32 − fp16(≤ 0.01이면 `precision_ok`), **τ는 fp16 확률로** `select_threshold(max_fpr=0.04)`, 검증 FPR · TPR, `roc_points`(임계값 반올림 안 함)
@@ -216,9 +216,18 @@ A-3 검수(엄윤종) → 엄윤종 최종 데이터셋 ┐
 - 백엔드 Q8 키워드 색인: 백엔드가 PostgreSQL `tsvector`를 쓰면 rc-v1(Kiwi BM25)과 검색 결과가 달라 rc-v1이라 기록하면 안 된다. 백엔드가 `retrieval` 패키지의 Kiwi BM25를 쓰도록 제안 → 팀 합의 필요.
 - AI Hub(design-changes 5번, 엄윤종 회신 11/27 반영): 5-1 본인 PC에서 다운로드 · 가공(이유: 스크립트가 3.12 전용) 기록 끝, 결정 기록 문서는 PR #12에 추가됨. 5-2 팀 공용 계정 보관 — 전제 확인 대기: ① 서버의 AI Hub 데이터셋마다 최의찬 · 엄윤종 둘 다 승인 ② t26112 접속 정보는 두 사람만 ③ 데이터셋별 약관에 공동 이용 제한 없음.
   - **`/home/t26112/easyq-data/upload/ds-draft-5-inputs` · `ds-draft-5`에 AI Hub 파일 있음 → 에이전트는 열기 · 복사 · 내려받기 금지**(서버 VS Code 확장 포함).
-- 서버 관리자(11/26 문의함, 답변 대기): 로컬 API 상시 실행, SQLite 파일, 강연 중 GPU 0번 사용. (`/data` 없음 → `DATA_ROOT=/home/t26112/easyq-data`로 확정, design-changes 4번)
+- 서버 관리자(11/26 문의): 로컬 API 상시 실행, SQLite 파일, 강연 중 GPU 0번 사용 — **모두 가능 답변(최의찬 기억, 원문 미확인, 12/3 기록)**. (`/data` 없음 → `DATA_ROOT=/home/t26112/easyq-data`로 확정, design-changes 4번)
 
 ## 다음 할 일
+- **12/3 학과 서버 학습 준비** — 브랜치 `feature/hf-compat-server`(PR 전)
+  - 결정(최의찬): 학과 서버에 패키지를 직접 설치하지 않는다(`pip --target .pylib`도 안 함, 가이드: 가상환경 금지 · 관리자 요청). 서버 관리자 11/26 답변: 로컬 API 상시 실행 · SQLite 파일 · 강연 중 GPU 0번 모두 가능(최의찬 기억, 원문 미확인)
+  - 서버 패키지(가이드 pip list + 12/3 확인): fastapi 0.110.1 · pydantic 2.6.4 · SQLAlchemy 2.0.29 · uvicorn 0.29.0 · torch 2.1.2 · numpy 1.26.2 · transformers 4.57.2 · tokenizers 0.22.1 · safetensors 0.4.3 · hub 0.36.0. **없음: pydantic-settings · alembic · Mako** → 12/3 관리자(전준혁)에게 2.2.1 · 1.14.1 · 1.3.12 요청(신규만, 기존 변경 없음). alembic 1.15+는 typing-extensions ≥4.12라 서버(4.9.0)와 안 맞아 1.14.1
+  - transformers 4.57.2는 torch 2.1에서 import 실패(`register_pytree_node`) + 4.57.2 토크나이저 버그(어휘 10만+ 로컬 폴더 → `'dict' object has no attribute 'model_type'`). `modules/hf_compat.py`가 둘 다 맞춤(torch 2.2+ · 다른 버전에서는 아무것도 안 함). transformers는 이 모듈을 거쳐서만 가져온다
+  - 확인: 서버 GPU 0번에서 실제 bge로 불러오기 · 학습 1스텝 · fp16(점수 차 0.04) · 지연 p95 8.3 ms · 최대 11.9 GB(`_srv/srv-bge.sh`). 노트북에서 서버 버전 그대로(Python 3.9) 전체 시험 230개 통과(GPU 시험 포함). 서버에 TensorFlow가 있어 `USE_TF=0`
+  - 고친 것: `test_torch_gpu.py`가 공용 임시 DATA_ROOT를 써서 전체 묶음으로 돌리면 `exports/export-0001`이 겹쳐 실패 → 시험마다 DATA_ROOT 분리
+  - Codex 검토(12/3) 반영: GPU 0번만 쓰도록 server-train 문구 수정, design-changes 1번의 `pip --user`를 직접 설치 안 함으로, pyproject 최소 버전보다 낮은 서버 버전은 예외로 문서화, 우회 토크나이저 저장 → 다시 읽기 시험 추가. 실제 bge 토크나이저 비교도 끝(12/3 서버, `_srv/srv-tokcmp.sh`): 우회 토크나이저 == XLMRobertaTokenizerFast(특수 토큰 · 패딩/자르기 방향 · 최대 길이 · 쌍/단일 입력 · decode, 저장 뒤 다시 읽기까지 같음). config.json 없는 폴더를 4.57.2로 읽으면 'incorrect regex pattern'(mistral) 경고가 뜨지만 토큰은 같다(무시)
+  - 남은 순서: 관리자 설치 → 서버 코드 받기 · `.env` · `easyq-env.sh`(PYTHONPATH · USE_TF=0) → alembic → API → 데이터셋 등록 → 1 에폭 시험 학습 → 조교 협의 뒤 본 학습
+  - 지움(12/3, 최의찬 결정): `trainer/requirements-server.txt` · `requirements-gpu-server.txt`(.pylib 직접 설치용, 이제 안 씀)
 - **12/1 기준 정리** — PR #16(변환 · 검증 평가) · #17(노트북 GPU 확인) · #18(추론 · keepalive · GPU 잠금) · #19(시험 서빙) dev 머지, `retrieval-v0.1.0` 태그 push. 브랜치 `feature/prep-v03`: LLM_ONLY 프롬프트 이전(retrieval 0.2.0) · 장애 번호 재시도(A6) · server-train.md 9 · 10번(변환 · 평가 · 8001 · 시험 서빙). PR은 사용자 승인 뒤.
   - Codex 검토(12/1) 반영: 프롬프트 문구 전체 비교 시험, GPU 시험에 `httpx` 설치 안내. 고려할 것(안 고침): 장애 번호 재시도를 두 세션 동시 실행으로는 시험하지 않음 · 충돌 뒤 번호 하나를 건너뛸 수 있음(번호 순서만 어긋남)
   - 지금 가능(사람): v0.3 점검(12/2) dev → main PR · 태그, `retrieval-v0.2.0` 태그 승인, 1-4 기록 · 재생용 강의 · 질문 고르기, 엄윤종 확인(ds-draft-6 업로드 · 6.172 시험셋 일정), 팀 합의 답변(SQLite · Q8 · AI Hub 5-2), [백엔드] 12/1 메시지 전송

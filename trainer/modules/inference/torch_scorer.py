@@ -10,7 +10,8 @@ from collections.abc import Sequence
 from pathlib import Path
 
 import torch
-from transformers import AutoModelForSequenceClassification, AutoTokenizer
+
+from modules.hf_compat import AutoModelForSequenceClassification, load_tokenizer
 
 PRECISIONS = {"fp16": torch.float16, "fp32": torch.float32}
 
@@ -24,7 +25,7 @@ class TorchScorer:
             raise RuntimeError("fp16 scoring needs CUDA")
         self.max_length = max_length
         self.batch_size = batch_size
-        self.tokenizer = AutoTokenizer.from_pretrained(str(model_dir))
+        self.tokenizer = load_tokenizer(model_dir)
         self.model = AutoModelForSequenceClassification.from_pretrained(
             str(model_dir), torch_dtype=PRECISIONS[precision]).to(self.device).eval()
 
