@@ -6,7 +6,8 @@
   L02는 범위 맞춤(refit)을 하지 않아 여기서 거른다.
 - 질문 글이 같은 쌍은 하나만 남긴다.
 - 글꼴이 깨진 교안 조각(looks_garbled)은 쓰지 않는다(12-02, 6.172 교안의 약 31%).
-- 의견(OPINION)은 따로 opinion_candidates.jsonl로만 뽑는다(AI 의견 질문을 시험셋에 쓸지는 팀 결정 대기).
+- 의견(OPINION)은 따로 opinion_candidates.jsonl로만 뽑는다. 시험셋에는 쓰지 않는다
+  (12-03: 의견 질문은 팀이 직접 씀, 설계 3.3.4 — test_build.py opinion).
 
 사용(레포 루트에서):
     python scripts/data/test_select.py --out data/interim/test-6172/select-v4 \
@@ -162,7 +163,7 @@ def main() -> None:
         "by_lecture_label": Counter(f'{p["lecture_id"]}|{p["label"]}' for p in picked),
         "mean_overlap": {k: round(sum(v) / len(v), 3) for k, v in ov.items()},
         "opinion_candidates": len(ops),
-        "opinion_note": "L02 AI 합성 의견. 시험셋에 쓸지 팀 결정 대기(설계 3.3.4는 팀 직접 작성)",
+        "opinion_note": "L02 AI 합성 의견. 시험셋에는 쓰지 않음(의견은 팀 직접 작성, 설계 3.3.4)",
         **info,
     }
     (args.out / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
