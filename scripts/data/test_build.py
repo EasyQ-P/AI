@@ -10,6 +10,7 @@
   apply      다시 본 표의 '최종' 라벨을 labels.jsonl에 반영(바뀐 행은 label_before · change_note).
   gold-sheet 답변 가능 질문의 정답 근거 확인표(근거 · 검색 1~3에 O 미리 표시, 12-03 1인 검수) + 행 키.
   gold-read  채운 정답 근거 표 → gold.jsonl(gold_evidence_ids).
+  nogold     정답 근거를 못 고른 답변 가능 문항 → 근거 부족(새 labels 폴더).
 
 깨진 교안 조각(test_select.looks_garbled)은 검색 대상에서 뺀다(12-02 결정, 후보 검색 색인 기준).
 """
@@ -461,6 +462,37 @@ def cmd_apply(a) -> None:
                      ensure_ascii=False))
 
 
+def nogold_final(rows: list[dict], gold_rows: list[dict]) -> dict[int, str]:
+    """정답 근거 확인에서 근거를 하나도 고르지 않은 답변 가능 문항 → 근거 부족(12-05 ai-1 결정)."""
+    by_pair = {r["pair_id"]: r for r in rows}
+    final = {}
+    for g in gold_rows:
+        r = by_pair.get(g["pair_id"])
+        if r is None:
+            raise ValueError(f"라벨에 없는 문항: {g['pair_id']}")
+        if not g["gold_evidence_ids"] and r["label"] == "ANSWERABLE":
+            final[r["no"]] = "INSUFFICIENT_EVIDENCE"
+    return final
+
+
+def cmd_nogold(a) -> None:
+    rows = read_jsonl(a.labels)
+    gold_rows = [g for path in a.gold for g in read_jsonl(path)]
+    final = nogold_final(rows, gold_rows)
+    out, changed = apply_final(rows, final, a.note)
+    a.out.mkdir(parents=True, exist_ok=True)
+    write_jsonl(a.out / "labels.jsonl", out)
+    counts = collections.Counter(r["label"] for r in out)
+    with_op = counts + collections.Counter({"OPINION": len(read_jsonl(a.opinions))})
+    meta = {"rows": len(out), "base": str(a.labels), "gold_files": [str(p) for p in a.gold],
+            "gold_questions": len(gold_rows), "by_label": dict(sorted(counts.items())),
+            "changed": [f"{n}: ANSWERABLE->INSUFFICIENT_EVIDENCE" for n in sorted(final)], "note": a.note,
+            "criteria_with_opinions": criteria(with_op)}
+    (a.out / "labels_meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(json.dumps({"changed": changed, "nos": sorted(final), "by_label": meta["by_label"],
+                      "criteria": meta["criteria_with_opinions"]}, ensure_ascii=False))
+
+
 # ---------- 정답 근거(12-03 ai-1 결정: 미리 표시 + 1인 검수) ----------
 
 GOLD_MARK = "O"
@@ -752,9 +784,14 @@ def cmd_assemble(a) -> None:
              for i, c in enumerate(read_jsonl(SELF_DIR / "stt" / "chunks.jsonl"), 1)}
     cands = {r["qid"]: r for r in read_jsonl(a.candidates / "candidates.jsonl")}
     sel = {r["pair_id"]: r for r in read_jsonl(a.select / "selected.jsonl")}
-    gold = {}
-    if a.gold:
-        gold = {r["qid"]: r["gold_evidence_ids"] for r in read_jsonl(a.gold)}
+    gold: dict[str, list[str]] = {}
+    for path in a.gold or []:  # gold-read 결과(pair_id) 여러 개 또는 qid 키 jsonl
+        for r in read_jsonl(path):
+            qid = r.get("qid") or r["pair_id"]
+            if qid in gold:
+                raise ValueError(f"정답 근거 중복: {qid}")
+            gold[qid] = r["gold_evidence_ids"]
+    dropped: dict[str, list[str]] = {}  # 사람이 고른 정답 근거 중 후보 20개 밖이라 뺀 것
     rows = []
 
     def row(qid, lec, course, q, label, rv1, rv2, source, qsrc, qtype, gold_ids):
@@ -763,6 +800,8 @@ def cmd_assemble(a) -> None:
         cand = candidate_objects(c["candidates"], corpus[lec], times)
         ids = {x["evidence_id"] for x in cand}
         g = [e for e in gold_ids if e in ids] if label == "ANSWERABLE" else []
+        if label == "ANSWERABLE" and len(g) < len(gold_ids):
+            dropped[qid] = [e for e in gold_ids if e not in ids]
         return {"eval_question_id": qid, "course_id": course, "lecture_id": lec, "question_text": q,
                 "candidates": cand, "label": label, "target": 1 if label == "ANSWERABLE" else 0,
                 "gold_evidence_ids": g, "gold_in_candidates": bool(g), "label_source": "HUMAN",
@@ -813,6 +852,11 @@ def cmd_assemble(a) -> None:
     ans = [r for r in rows if r["label"] == "ANSWERABLE"]
     summary = {"rows": len(rows), "labels": dict(cnt), "escalate": cnt["INSUFFICIENT_EVIDENCE"] + cnt["OPINION"],
                "answerable_with_gold": sum(1 for r in ans if r["gold_evidence_ids"]), "answerable": len(ans),
+               "answerable_no_gold": [r["eval_question_id"] for r in ans if not r["gold_evidence_ids"]
+                                      and r["eval_question_id"] in gold],
+               "answerable_gold_missing": sum(1 for r in ans if r["eval_question_id"] not in gold
+                                              and r["source"] != "SELF_RECORDING"),
+               "gold_outside_candidates": dropped,
                "two_reviewers": sum(1 for r in rows if r["label_reviewer2"]),
                "source": dict(collections.Counter(r["source"] for r in rows)),
                "question_source": dict(collections.Counter(r["question_source"] for r in rows)),
@@ -863,6 +907,13 @@ def main() -> None:
     s.add_argument("--note", required=True)
     s.add_argument("--out", type=Path, required=True)
     s.set_defaults(fn=cmd_apply)
+    s = sub.add_parser("nogold", help="정답 근거를 못 고른 답변 가능 문항 → 근거 부족(새 labels 폴더)")
+    s.add_argument("--labels", type=Path, required=True)
+    s.add_argument("--gold", type=Path, nargs="+", required=True, help="gold-read 결과 jsonl(여러 개)")
+    s.add_argument("--opinions", type=Path, default=TEST_DIR / "opinion-v1" / "opinion_questions.jsonl")
+    s.add_argument("--note", default="정답 근거 확인에서 근거 없음 → 근거 부족(ai-1 12-05)")
+    s.add_argument("--out", type=Path, required=True)
+    s.set_defaults(fn=cmd_nogold)
     s = sub.add_parser("gold-sheet", help="답변 가능 질문의 정답 근거 확인표(미리 표시)")
     s.add_argument("--labels", type=Path, required=True)
     s.add_argument("--synth", type=Path, default=SYN)
@@ -893,7 +944,9 @@ def main() -> None:
     s.add_argument("--selfrec", type=Path, default=Path("data/interim/test-selfrec/questions-v1/questions.jsonl"))
     s.add_argument("--synth", type=Path, default=SYN)
     s.add_argument("--es", type=Path, default=Path("data/processed/es-draft-3"))
-    s.add_argument("--gold", type=Path, help="qid → gold_evidence_ids(jsonl). 없으면 6.172 정답 근거 빈 초안")
+    s.add_argument("--gold", type=Path, nargs="*",
+                   help="gold-read 결과(pair_id) 또는 qid → gold_evidence_ids jsonl, 여러 개. "
+                        "없으면 6.172 정답 근거 빈 초안")
     s.add_argument("--dataset-version", required=True)
     s.add_argument("--out", type=Path, required=True)
     s.set_defaults(fn=cmd_assemble)

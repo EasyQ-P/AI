@@ -77,6 +77,16 @@ def test_apply_final():
         tb.apply_final(rows, {9: "OPINION"}, "x")
 
 
+def test_nogold_final():
+    rows = [{"no": 1, "pair_id": "a", "label": "ANSWERABLE"}, {"no": 2, "pair_id": "b", "label": "ANSWERABLE"},
+            {"no": 3, "pair_id": "c", "label": "INSUFFICIENT_EVIDENCE"}]
+    gold = [{"pair_id": "a", "gold_evidence_ids": []}, {"pair_id": "b", "gold_evidence_ids": ["x"]},
+            {"pair_id": "c", "gold_evidence_ids": []}]
+    assert tb.nogold_final(rows, gold) == {1: "INSUFFICIENT_EVIDENCE"}
+    with pytest.raises(ValueError):
+        tb.nogold_final(rows, [{"pair_id": "z", "gold_evidence_ids": []}])
+
+
 def test_premark():
     assert tb.premark({"synth_label": "ANSWERABLE", "memo": ""}, 3) == ({"근거"}, "")
     marks, hint = tb.premark({"synth_label": "INSUFFICIENT_EVIDENCE", "memo": "같은 강의 검색 2"}, 3)
