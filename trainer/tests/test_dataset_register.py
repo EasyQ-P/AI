@@ -177,6 +177,23 @@ def test_register_dataset_success(api, data_settings):
         assert session.scalar(select(func.count()).select_from(RegEvalSlideChunk)) == 2
 
 
+def test_test_rows_may_leave_second_reviewer_empty(api, data_settings):
+    """design-changes 17: 2차 검수자는 표본 행만 채운다. 비어 있는 행과 채운 행이 섞여도 등록된다."""
+    client, factory = api
+    source = make_source(data_settings.data_root)
+    sampled = eval_row("TEST", "TEST_COURSE", "test-q1")
+    unsampled = eval_row("TEST", "TEST_COURSE", "test-q2")
+    unsampled["label_reviewer2"] = None
+    write_jsonl(source / "test.jsonl", [sampled, unsampled])
+
+    response = register(client, source)
+
+    assert response.status_code == 200
+    assert response.json()["data"]["test_set_version"] == "test-v1"
+    with factory() as session:
+        assert session.get(RegTestSet, "test-v1") is not None
+
+
 def test_source_outside_upload_is_601_and_records_fault(api, data_settings):
     client, factory = api
     source = make_source(data_settings.data_root, "inside")
@@ -225,6 +242,18 @@ def mutate_test_not_human(source: Path) -> None:
     write_jsonl(source / "test.jsonl", [row])
 
 
+def mutate_test_without_reviewer1(source: Path) -> None:
+    row = eval_row("TEST", "TEST_COURSE", "test-q1")
+    row["label_reviewer1"] = None
+    write_jsonl(source / "test.jsonl", [row])
+
+
+def mutate_test_invalid_reviewer2(source: Path) -> None:
+    row = eval_row("TEST", "TEST_COURSE", "test-q1")
+    row["label_reviewer2"] = "MAYBE"
+    write_jsonl(source / "test.jsonl", [row])
+
+
 def mutate_gold_on_non_answerable(source: Path) -> None:
     row = eval_row("VALIDATION", "VAL_COURSE", "val-q1")
     row["label"] = "INSUFFICIENT_EVIDENCE"
@@ -246,6 +275,8 @@ def mutate_gold_flag_mismatch(source: Path) -> None:
         mutate_gold_outside_candidates,
         mutate_course_overlap,
         mutate_test_not_human,
+        mutate_test_without_reviewer1,
+        mutate_test_invalid_reviewer2,
         mutate_gold_on_non_answerable,
         mutate_gold_flag_mismatch,
     ],
@@ -262,6 +293,25 @@ def test_6_4_1_validation_failures_are_601(api, data_settings, mutate):
     assert body["result_code"] == 601
     assert body["data"]["errors"]
     assert set(body["data"]["errors"][0]) == {"file", "line", "reason"}
+
+
+@pytest.mark.parametrize(
+    ("mutate", "reason"),
+    [
+        (mutate_test_without_reviewer1, "test labels require a human reviewer"),
+        (mutate_test_invalid_reviewer2, "label_reviewer2 is invalid"),
+    ],
+)
+def test_test_reviewer_errors_have_specific_reason(api, data_settings, mutate, reason):
+    client, _ = api
+    source = make_source(data_settings.data_root)
+    mutate(source)
+
+    response = register(client, source)
+
+    assert response.status_code == 400
+    reasons = [error["reason"] for error in response.json()["data"]["errors"]]
+    assert reasons == [reason]
 
 
 def test_aihub_row_in_validation_is_601_even_without_contains_field(api, data_settings):

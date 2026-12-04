@@ -87,9 +87,9 @@
       - C4 `chunk_key = source_key`. `course_id`는 행에 있으면 그대로, 없으면 `lecture_id.rsplit("_",1)[0]`(3.3.3 `6.006_S20_L01` → `6.006_S20`). 검증 · 시험 강좌가 아니면 601. `meta.json` 기준값(5 · 0.8 · 0.3)이 설계와 다르면 601. 7.4.28 `match_rule`은 설계 이름(ngram · chunk_overlap · session_ratio)으로 내보냄
       - C5 임시 폴더 복사 → DB 커밋 뒤 이름 바꾸기, 실패 시 정리. `upload/` 밖(`resolve()` 후 검사) 601
       - C6 `reg_datasets.status IN ('READY','ARCHIVED')` CHECK, 마이그레이션 추가
-- [ ] 4. 학과 서버 1차 올리기: `docs/work/server-setup.md`(`pip --target`, API 실행, SSH 터널 확인) (최의찬 + Claude, 바로 시작 가능)
+- [x] 4. 학과 서버 1차 올리기: `docs/work/server-setup.md`(`pip --target`, API 실행, SSH 터널 확인) (최의찬 + Claude, 바로 시작 가능)
   - 서버 확인(11/27): Python 3.9.21 · torch 2.1.2+cu121 · CUDA 사용 가능 · pip 25.3 · GPU RTX 4500 Ada 24 GB × 2(둘 다 거의 비어 있음) · `/home` 여유 5.4 TB · **외부 인터넷 됨**(huggingface.co 응답 200 → 모델을 서버에서 바로 내려받을 수 있음). transformers는 Python 3.9 · torch 2.1.2와 맞는 버전으로 고정 필요(단계 6 전에 확인)
-- [ ] 5. 판정 추론 서버(:8001): 사전학습 bge-reranker fp16, 적재 임대(lease) 방식, 800 ms 측정 (Claude, 4 · 관리자 · 팀 답변 후)
+- [x] 5. 판정 추론 서버(:8001): 사전학습 bge-reranker fp16, 적재 임대(lease) 방식, 800 ms 측정 (Claude, 4 · 관리자 · 팀 답변 후)
   - [x] 5-A. 추론 핵심(11/30, 브랜치 `feature/inference-core`, Claude + GPU 잠금 Codex): 
     - `modules/inference.JudgeEngine`: keepalive마다 임대 5분 연장 · 없으면 백그라운드 적재 · 만료되면 내림. 다른 버전은 기존 모델로 판정을 이어가며 나란히 올려 시험 질문 5건 점검 뒤 교체(실패 시 기존 유지 · 605 한 번 기록), 세대 번호로 늦은 적재 무시, 채점은 한 번에 한 배치(밀리면 최대 0.3초만 기다리고 611)
     - 8001 `app/inference_main`: `/internal/keepalive` · `/internal/score` · `/internal/health`(X-API-Key 필요 — 서버를 다른 사용자와 같이 씀), 8000 → 8001은 `app/serving.InferenceClient`(urllib, 짧은 제한 시간)
@@ -107,7 +107,7 @@
   - 백엔드 v1.4 요청(11/27 수락, design-changes 3번): R1 `POST /judge-model/keepalive` → `{loaded, loading, expires_at}`(워커가 LIVE 강의가 있는 동안 1분마다, 마지막 요청 5분 뒤 해제, GPU 작업 중이면 609) · R2 `/health`에 `model_loaded`(**11/27 반영**, `status`는 미적재여도 `ok`) · R3 7.4.26은 적재 안 됐으면 바로 611
   - Codex 검토(11/27): A1 `/health`의 `model_loaded`는 지금 API 프로세스(8000) 자기 메모리를 본다 → 8001에 짧은 제한 시간으로 물어보는 방식으로 바꾸기 · C1 학습 작업과 판정 모델이 같은 GPU를 쓰지 않도록 8000 · 8001 공용 잠금(파일 잠금) + 강연 중 학습 요청 우선순위 정하기 · C3 keepalive API 추가 시 `test_routes.py` "28개" 갱신
   - [x] 5-1. LLM_ONLY 판정 프롬프트 `llm-only-v1`(12/1 `retrieval.prompts`로 옮김, 위 1-2. τ_LLM 값은 검증셋 · 베이스라인 ③에서): 서비스 대체 판정과 베이스라인 ③이 같은 프롬프트(τ_LLM). 원본 위치 제안 `retrieval` 패키지 (Claude + 팀)
-- [ ] 6. 학습 한 바퀴: 학습 → 평가 → fp16 변환 → 등록 → 서빙 전환 · 롤백 (Claude, 테스트 Codex) — **엄윤종 최종 데이터셋** · 3b · 5 · 5-1 필요
+- [~] 6. 학습 한 바퀴: 학습 → 평가 → fp16 변환 → 등록 → 서빙 전환 · 롤백 (Claude, 테스트 Codex) — **엄윤종 최종 데이터셋** · 3b · 5 · 5-1 필요
   - [x] 6-1. 학습 코드(11/28, 브랜치 `feature/dataset-register`, Claude): `modules/train`
     - `pairs.py` `build_pairs`(어려운 오답은 `pair_id` 끝 `:hn{순위}`로 순위 판단, `hard_negatives`개까지, `pos_weight` = 음성/양성 쌍) · `build_eval_questions`(정답 근거가 후보에 없는 답변 가능 질문 제외)
     - `loop.py` `train`: 시드마다 에폭 → 검증 질문 단위 AUC(후보 최고 로짓) → patience 조기 종료(**0이면 끝까지**) → 시드별 최고 에폭 저장 → 최고 시드를 `{DATA_ROOT}/checkpoints/{job_id}/checkpoint/`(+ `train_meta.json`)로, 나머지 시드 폴더 삭제. **valid_loss는 질문 단위 BCE**(설계에 정의 없음, AUC와 같은 단위로)
@@ -115,7 +115,7 @@
     - `job.py` `run_train_job`(작업 실행기 `DEFAULT_HANDLERS["train"]`), `config.py` 기본값 · 범위
     - API: 7.4.7(202, request_id 멱등, 데이터셋 없음 613 · ARCHIVED 603 · 범위 밖 603 · init_from은 DATA_ROOT 안 폴더만, **auto_pipeline=true는 시험셋 없으면 603, 있으면 600 미구현**) · 7.4.8(`metrics` · `deployable`은 result에서, `error_code`는 fault 코드) · 7.4.9(**중단 접수만 하고 CANCELLED 응답**, 실제 상태는 7.4.8 — C10 이렇게 정함) · 7.4.10 · 7.4.11(보낸 키만 바꿈, 이력 행 보존)
     - 테스트: `test_train_module.py` · `test_train_api.py`(가짜 백엔드 `tests/train_fakes.py`로 실제 작업 프로세스까지)
-  - [ ] 6-2. 학과 서버 첫 학습 → 시험 서빙: **`docs/work/server-train.md`** 순서대로(**12/3 바뀜: 직접 설치 안 함.** 서버 패키지 그대로 + `modules/hf_compat.py`, 관리자에게 pydantic-settings · alembic · Mako 요청 → bge-reranker-v2-m3 받기(**12/3 끝**) → GPU 점검 → 데이터셋 등록 → 시험 학습 1 에폭 · 시드 1개 → 본 학습 → 9 변환 · 검증 평가 → 10 8001 · 시험 서빙). 코드는 모두 dev에 있음. **학과 서버 복구 대기(12/1)**
+  - [x] 6-2. 학과 서버 첫 학습 → 시험 서빙: **`docs/work/server-train.md`** 순서대로(**12/3 바뀜: 직접 설치 안 함.** 서버 패키지 그대로 + `modules/hf_compat.py`, 관리자에게 pydantic-settings · alembic · Mako 요청 → bge-reranker-v2-m3 받기(**12/3 끝**) → GPU 점검 → 데이터셋 등록 → 시험 학습 1 에폭 · 시드 1개 → 본 학습 → 9 변환 · 검증 평가 → 10 8001 · 시험 서빙). 코드는 모두 dev에 있음. **학과 서버 복구 대기(12/1)**
   - [x] 6-3. fp16 변환 · 검증셋 평가 코드(11/30, 브랜치 `feature/export-eval`, Claude)
     - `modules/export`: `export_fp16`(fp32 체크포인트 → `.half()` → `{DATA_ROOT}/exports/{export-NNNN}/model.safetensors` + 토크나이저), `measure_latency`(질문 1 + 후보 20, 예열 5, 50회, nearest-rank p95, GPU만), sha256, `export_meta.json`
     - `modules/evaluate.evaluate_validation`: 검증셋을 fp32 · fp16으로 채점 → 질문 단위 AUC(후보 최고 로짓 → 시그모이드) 둘, 하락 = fp32 − fp16(≤ 0.01이면 `precision_ok`), **τ는 fp16 확률로** `select_threshold(max_fpr=0.04)`, 검증 FPR · TPR, `roc_points`(임계값 반올림 안 함)
@@ -148,7 +148,7 @@
     - A4(보안) 예외 메시지 · traceback에 질문 · 근거 · AI Hub 내용이 남지 않게: 핸들러는 정해진 메시지만, 로그 값 가리기
     - A3 작업 띄운 직후 pid 쓰기 전에 API가 죽으면 GPU 작업 두 개 가능(드묾) → C1 파일 잠금으로 함께 해결
     - C10 취소 응답 계약(7.4.9 CANCELLED까지 기다림 vs 접수만) 정하기
-- [ ] 7. 백엔드 연동: EC2 → SSH 터널 → 판정 호출, 시간 초과 대체 (최의찬 + 조현준 + Claude) — 6 · 조현준 합의 필요
+- [~] 7. 백엔드 연동: EC2 → SSH 터널 → 판정 호출, 시간 초과 대체 (최의찬 + 조현준 + Claude) — 6 · 조현준 합의 필요
 - 나중(Should, v1.0 이후): 교안 멀티모달 rc-v2 (아래 "나중에")
 - 알려진 사소한 문제(고치지 않음): D1 같은 생성 시각끼리 버전 문자열 정렬(`ds-v10` < `ds-v9`) — 시각이 같을 일이 사실상 없고 고치려면 마이그레이션 필요
 
@@ -232,7 +232,20 @@ A-3 검수(엄윤종) → 엄윤종 최종 데이터셋 ┐
   - **12/4 본 학습 끝(train-0002, `_srv/srv7.sh`)**: ds-v1 기본 설정(3 에폭 · 시드 42/43/44, patience 1). **SUCCEEDED, 약 13분**(10:59:00 → 11:11:43). GPU0 최대 약 23.3 GB, 끝나고 반납. 시드별 최고 valid_auc 42: 0.9431(3 에폭) · 43: 0.9467(1) · **44: 0.9489(1, 채택)**, 평균 0.9462 ± 0.0029. 2 에폭부터 valid_loss가 오르고 train_loss가 빠르게 내려가 과적합 경향(43 · 44는 2 에폭에서 조기 종료). 체크포인트 `checkpoints/train-0002/checkpoint` 2.2 GB
   - **12/4 fp16 변환 · 검증 평가 끝(`_srv/srv8.sh`)**: export-0001(train-0002 → fp16, 1.1 GB, 약 30초, latency_p95 **99 ms**, 기준 4.4 ≤ 500 ms · 서비스 대체 800 ms). eval-0001(검증셋만, 약 2분): valid_auc fp32 0.94892 · fp16 0.94891(하락 0.00001), **τ 0.8771**(FPR 4% 이하 중 TPR 최대), **valid_tpr 0.615**(목표 ≥ 0.5) · 오답 즉답률 0.0379, 대상 답변 가능 156 · 이관 317, ROC 점 461개. 시험셋 지표 · 베이스라인은 시험셋 뒤
   - **12/4 판정 추론 · 시험 서빙 켬(`_srv/srv9.sh`)**: 8001 127.0.0.1(pid `easyq-data/inference.pid`, 로그 `logs/inference.log`, 키 없이 401). 시험 서빙 eval-0001 → `/health` mode CUSTOM · serving_version export-0001 · τ 0.8771. keepalive 뒤 약 5초 만에 적재, GPU0 약 1.4 GB. 지어낸 문장 판정: 후보 2개 23 ms(관련 0.997 / 무관 0.001 → ANSWER), 후보 20개(각 약 120단어) × 20회 **p50 35 ms · p95 36 ms**(8000 기준, 터널 제외), 모두 200. 8001 · 시험 서빙은 켜 둠(마지막 keepalive 5분 뒤 GPU에서 내림)
-  - 남은 순서: 백엔드 연결(EC2 → SSH 터널 → 8000, 터널 포함 판정 시간 800 ms 이내 확인)
+  - **12/4 백엔드 연결 시작(단계 7)**:
+    - 학과 서버 로그로 확인: `POST /judgments`는 srv9 시험 21건뿐 → 백엔드 요청은 아직 학과 서버에 오지 않음. 백엔드 compose 기본값 `TRAINING_API_BASE_URL`이 `trainer-mock:9000`(τ 0.35)이라 `.env`에 안 넣으면 mock으로 판정됨
+    - 확인 방법: 백엔드 `questions.decision_snapshot`의 `route`(CUSTOM · FALLBACK_LLM_ONLY + `fallback_reason` · FIXED_LLM_ONLY) · `model_version`(export-0001) · `threshold`(0.877) · `judge_ms`, 학과 서버 `grep -c 'POST /api/v1/judgments' ~/easyq-data/logs/api.log`가 21보다 느는지
+    - 조현준 개발 PC 터널 키(`easyq-devpc`, SHA256:3XevruVt…Rqi0) 학과 서버 등록(`_srv/srv10.sh`): `restrict,port-forwarding,permitopen="127.0.0.1:8000",command="/bin/false"`, 줄 이름 `easyq-tunnel-devpc-backend`(회수 시 이 줄만 삭제). OpenSSH 8.7p1, authorized_keys는 이 한 줄. sshd 설정은 읽기 권한 없어 포워딩 허용 여부는 시험으로 확인
+    - API 키는 최의찬이 조현준에게 개인 메시지로 전달
+    - 다음: 조현준 PC에서 터널(→ /health 401) · `.env` 두 값 · 질문 1건 `route=CUSTOM` 확인, 터널 포함 judge_ms 800 ms 이내 확인 → EC2 배포 뒤 EC2용 키 새로 받아 교체(개발 PC 키 삭제), 학교 방화벽 22번 확인
+    - 할 일: 학과 서버 비밀번호 변경(12/4 접속 기록에 실패 3회 — 오전 시간 초과 재시도로 보임), 노트북 터미널에 출력된 API 키 화면 지우기
+  - **12/5 연동 확인 · 9장 평가 논의**:
+    - 조현준 보고: 터널로 학과 서버 모델(export-0001, τ 0.877) CUSTOM 판정 117 · 121 ms. 터널 없을 때 `ERROR` → LLM_ONLY 확인. **611 → `MODEL_UNAVAILABLE` 대체는 미확인** → 시험 서빙을 잠깐 끄고 함께 확인(시간 조율 중)
+    - 백엔드 요청(`AI팀_요청_설계유지항목_2026-12-04`, 12/5 회신 보냄): A1 es-v1 있음(6.0001 394조각, 시험셋 등록 때 es-v2) · A2 `ngram_hashes` · A3 묶음 재사용 함수 → **`retrieval` 0.3.0(우리)** · A4 7.4.22 · 23은 시험셋 뒤, 재전송 전 7.4.21 확인 · A5 611=MODEL_UNAVAILABLE / 600 · 603=ERROR / TIMEOUT 동의
+    - 엄윤종 「9장 성능 평가 방안」 · 「평가용 교안 조각 추가」(12/5 회신 보냄): 9.2는 설계대로. 9.1은 6.172에 음성이 없어 서비스에 발화를 못 넣음 → 엄윤종 안(2~4 고정 후보 재현 · 1 교안만 강연) vs 우리 제안(시험용 DB에 발화 조각 직접 넣는 백엔드 스크립트, 조현준에게 가능 여부 문의) — **결정 대기**
+    - es-draft-4(2,061)에 **한국어 6.172 조각 없음** → 추가 요청. 재현기는 답변 프롬프트를 `retrieval`(answer-v1)에서 불러 쓰게 제안. 비용 절감안: RAGAS 채점 Haiku 5.5 · 20개 시범 · 본 측정 1회(평가 전체 Claude 약 $10~12 추정). 실전 시범(팀원 강의 + 자연 질문 30~50개) 제안
+    - **등록 검사 수정(12/5, design-changes 17)**: 시험 행은 `label_reviewer1`만 필수, `label_reviewer2`는 표본 행만(값이 있으면 형식 검사). 브랜치 `feature/test-reviewer2-optional`
+  - 남은 순서: 백엔드 연결 마무리(위) → τ_LLM · 답변 프롬프트 검증셋 측정(Sonnet 배치 약 $5, 승인 필요) → answer-v2 · llm-only-v2 제안(의견 질문 규칙 · "충분" 정의 · 그림 · 표만 가리키는 근거는 INSUFFICIENT) → 시험셋(엄윤종) 뒤 등록 · 배포
   - 지움(12/3, 최의찬 결정): `trainer/requirements-server.txt` · `requirements-gpu-server.txt`(.pylib 직접 설치용, 이제 안 씀)
 - **12/1 기준 정리** — PR #16(변환 · 검증 평가) · #17(노트북 GPU 확인) · #18(추론 · keepalive · GPU 잠금) · #19(시험 서빙) dev 머지, `retrieval-v0.1.0` 태그 push. 브랜치 `feature/prep-v03`: LLM_ONLY 프롬프트 이전(retrieval 0.2.0) · 장애 번호 재시도(A6) · server-train.md 9 · 10번(변환 · 평가 · 8001 · 시험 서빙). PR은 사용자 승인 뒤.
   - Codex 검토(12/1) 반영: 프롬프트 문구 전체 비교 시험, GPU 시험에 `httpx` 설치 안내. 고려할 것(안 고침): 장애 번호 재시도를 두 세션 동시 실행으로는 시험하지 않음 · 충돌 뒤 번호 하나를 건너뛸 수 있음(번호 순서만 어긋남)

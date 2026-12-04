@@ -379,8 +379,10 @@ def _validate_eval_row(
     if split == "TEST":
         if row.get("label_source") != "HUMAN":
             _add_error(report, file_name, line, "test labels must be human-only")
-        if row.get("label_reviewer1") not in LABELS or row.get("label_reviewer2") not in LABELS:
-            _add_error(report, file_name, line, "test labels require two human reviewers")
+        # design-changes 17: 1차 검수자는 모든 행, 2차 검수자는 표본(약 10%) 행만 채운다.
+        # 2차 값이 있으면 위 반복문이 라벨 형식을 검사한다.
+        if row.get("label_reviewer1") not in LABELS:
+            _add_error(report, file_name, line, "test labels require a human reviewer")
     return True
 
 
