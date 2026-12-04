@@ -721,6 +721,106 @@ def cmd_search(a) -> None:
     print(json.dumps({k: meta[k] for k in keys}, ensure_ascii=False))
 
 
+LABELS3 = ("ANSWERABLE", "INSUFFICIENT_EVIDENCE", "OPINION")
+SELF_QUESTION_TYPES = {"SELF-Q01": "개념", "SELF-Q02": "비교", "SELF-Q03": "개념", "SELF-Q04": "의견"}
+
+
+def candidate_objects(ids: list[str], docs: dict[str, tuple[str, str]],
+                      times: dict[str, tuple[int, int]]) -> list[dict]:
+    """후보 ID → 3.3.3 후보 객체. 교안 쪽 번호는 ID(D{쪽}_{순번})에서, 발화 시각은 자체 녹음만(MIT OCW는 null)."""
+    out = []
+    for k, e in enumerate(ids, 1):
+        m = re.search(r"_D(\d+)_\d+$", e)
+        st, en = times.get(e, (None, None))
+        out.append({"evidence_id": e, "evidence_type": "DOCUMENT" if m else "TRANSCRIPT", "evidence_text": docs[e][1],
+                    "page_no": int(m.group(1)) if m else None, "start_ms": st, "end_ms": en, "rank": k})
+    return out
+
+
+def cmd_assemble(a) -> None:
+    """후보 검색 결과 + 라벨 → test.jsonl(3.3.3 EVAL_FIELDS), 평가용 교안 조각(es) = 기존 es + 자체 녹음 원본 PDF.
+    정답 근거는 --gold(qid → [evidence_id])가 있으면 넣고, 없으면 빈 목록(초안)."""
+    import pymupdf
+    from synth_batch import english_term_ratio
+
+    from retrieval.chunking import bge_token_spans, chunk_slides
+
+    corpus, _ = load_corpus(a.synth)
+    corpus = {k: dict(v) for k, v in corpus.items()}
+    corpus[SELF_LECTURE] = selfrec_corpus()
+    times = {f"{SELF_LECTURE}_T{i:04d}": (c["start_ms"], c["end_ms"])
+             for i, c in enumerate(read_jsonl(SELF_DIR / "stt" / "chunks.jsonl"), 1)}
+    cands = {r["qid"]: r for r in read_jsonl(a.candidates / "candidates.jsonl")}
+    sel = {r["pair_id"]: r for r in read_jsonl(a.select / "selected.jsonl")}
+    gold = {}
+    if a.gold:
+        gold = {r["qid"]: r["gold_evidence_ids"] for r in read_jsonl(a.gold)}
+    rows = []
+
+    def row(qid, lec, course, q, label, rv1, rv2, source, qsrc, qtype, gold_ids):
+        c = cands[qid]
+        assert c["lecture_id"] == lec and c["question_text"] == q, qid
+        cand = candidate_objects(c["candidates"], corpus[lec], times)
+        ids = {x["evidence_id"] for x in cand}
+        g = [e for e in gold_ids if e in ids] if label == "ANSWERABLE" else []
+        return {"eval_question_id": qid, "course_id": course, "lecture_id": lec, "question_text": q,
+                "candidates": cand, "label": label, "target": 1 if label == "ANSWERABLE" else 0,
+                "gold_evidence_ids": g, "gold_in_candidates": bool(g), "label_source": "HUMAN",
+                "label_reviewer1": rv1, "label_reviewer2": rv2, "source": source, "question_source": qsrc,
+                "split": "TEST", "dataset_version": a.dataset_version, "question_lang": "ko",
+                "question_type": qtype, "has_english_term": english_term_ratio(q) > 0}
+
+    for r in read_jsonl(a.labels):
+        if r["label"] == "EXCLUDE":
+            continue
+        s = sel[r["pair_id"]]
+        rv2 = r["label_reviewer2"] if r["label_reviewer2"] in LABELS3 else None
+        rows.append(row(r["pair_id"], s["lecture_id"], s["course_id"], s["question_text"], r["label"],
+                        r["label_reviewer1"], rv2, "MIT_OCW", "SYNTHETIC", s["question_type"],
+                        gold.get(r["pair_id"], [])))
+    for o in read_jsonl(a.opinions):
+        rows.append(row(o["opinion_id"], o["lecture_id"], o["course_id"], o["question_text"], "OPINION",
+                        "OPINION", None, "MIT_OCW", "HUMAN", "의견", []))
+    for q in read_jsonl(a.selfrec):
+        ref = q["gold_evidence_ref"]
+        g = []
+        if ref and ref.startswith("T"):
+            g = [f"{SELF_LECTURE}_T{int(ref[1:]):04d}"]
+        elif ref and ref.startswith("p"):
+            g = [e for e in corpus[SELF_LECTURE] if re.search(rf"_D{int(ref[1:])}_\d+$", e)]
+        rows.append(row(q["q_id"], q["lecture_id"], q["course_id"], q["question_text"], q["label"], q["label"], None,
+                        "SELF_RECORDING", "HUMAN", SELF_QUESTION_TYPES[q["q_id"]], g))
+    a.out.mkdir(parents=True, exist_ok=True)
+    write_jsonl(a.out / "test.jsonl", rows)
+
+    # 평가용 교안 조각: 기존 es + 자체 녹음 원본 PDF(서비스 방식 조각)
+    es = read_jsonl(a.es / "eval_reference_chunks.jsonl")
+    with pymupdf.open(SELF_DIR / "selfrec_meta_L01_slides_original.pdf") as doc:
+        pages = [[b[4] for b in p.get_text("blocks", sort=True) if b[6] == 0] for p in doc]
+    own = [{"lecture_id": SELF_LECTURE, "source_key": f"{SELF_LECTURE}_D{c.page_no}_{c.part}", "page_no": c.page_no,
+            "chunk_index": c.part, "text": c.text} for c in chunk_slides(pages, bge_token_spans())]
+    write_jsonl(a.out / "eval_reference_chunks.jsonl", es + own)
+    meta = json.loads((a.es / "meta.json").read_text(encoding="utf-8"))
+    meta.update({"name": a.out.name, "created": "2026-12-05", "base": a.es.name,
+                 "added": {"SELF_META_F26_L01": len(own)},
+                 "added_note": "자체 녹음 원본 PDF(37쪽)를 worker 방식(PyMuPDF 글 블록 → chunk_slides)으로 나눔. "
+                               "6.172 한국어 교안 조각은 넣지 않음"
+                               "(B안이면 서비스에 안 올림, 평가용_교안조각_추가.md)."})
+    meta.setdefault("counts", {})["SELF_META_F26"] = len(own)
+    (a.out / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
+
+    cnt = collections.Counter(r["label"] for r in rows)
+    ans = [r for r in rows if r["label"] == "ANSWERABLE"]
+    summary = {"rows": len(rows), "labels": dict(cnt), "escalate": cnt["INSUFFICIENT_EVIDENCE"] + cnt["OPINION"],
+               "answerable_with_gold": sum(1 for r in ans if r["gold_evidence_ids"]), "answerable": len(ans),
+               "two_reviewers": sum(1 for r in rows if r["label_reviewer2"]),
+               "source": dict(collections.Counter(r["source"] for r in rows)),
+               "question_source": dict(collections.Counter(r["question_source"] for r in rows)),
+               "eval_chunks": len(es) + len(own), "dataset_version": a.dataset_version}
+    (a.out / "assemble_meta.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1), encoding="utf-8")
+    print(json.dumps(summary, ensure_ascii=False))
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -785,6 +885,18 @@ def main() -> None:
     s.add_argument("--embedder", choices=("fake", "gemini"), default="fake")
     s.add_argument("--out", type=Path, required=True)
     s.set_defaults(fn=cmd_search)
+    s = sub.add_parser("assemble", help="후보 + 라벨 → test.jsonl, 평가용 교안 조각(+ 자체 녹음)")
+    s.add_argument("--candidates", type=Path, default=TEST_DIR / "cand-v1")
+    s.add_argument("--labels", type=Path, default=TEST_DIR / "labels-v4" / "labels.jsonl")
+    s.add_argument("--select", type=Path, default=TEST_DIR / "select-v4")
+    s.add_argument("--opinions", type=Path, default=TEST_DIR / "opinion-v1" / "opinion_questions.jsonl")
+    s.add_argument("--selfrec", type=Path, default=Path("data/interim/test-selfrec/questions-v1/questions.jsonl"))
+    s.add_argument("--synth", type=Path, default=SYN)
+    s.add_argument("--es", type=Path, default=Path("data/processed/es-draft-3"))
+    s.add_argument("--gold", type=Path, help="qid → gold_evidence_ids(jsonl). 없으면 6.172 정답 근거 빈 초안")
+    s.add_argument("--dataset-version", required=True)
+    s.add_argument("--out", type=Path, required=True)
+    s.set_defaults(fn=cmd_assemble)
     a = ap.parse_args()
     if getattr(a, "out", None) and a.cmd in ("labels", "opinion"):
         a.out.mkdir(parents=True, exist_ok=True)
