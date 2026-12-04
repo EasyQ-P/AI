@@ -636,6 +636,91 @@ def cmd_gold_read(a) -> None:
     print(json.dumps(meta, ensure_ascii=False))
 
 
+SELF_LECTURE = "SELF_META_F26_L01"
+SELF_DIR = Path("data/raw/selfrec-meta")
+
+
+def selfrec_corpus(src: Path = SELF_DIR, lecture: str = SELF_LECTURE) -> dict[str, tuple[str, str]]:
+    """자체 녹음 강의 색인 = 서비스가 만드는 것과 같은 조각.
+    발화: STT 30초 조각(백엔드 TranscriptWindow 결과, stt/chunks.jsonl 순서 → T0001…).
+    교안: 원본 PDF를 worker와 같은 방식(PyMuPDF 글 블록 → retrieval.chunk_slides, bge 토크나이저)으로
+    나눈 조각 → D{쪽}_{순번}."""
+    import pymupdf
+
+    from retrieval.chunking import bge_token_spans, chunk_slides
+
+    docs: dict[str, tuple[str, str]] = {}
+    for i, c in enumerate(read_jsonl(src / "stt" / "chunks.jsonl"), 1):
+        docs[f"{lecture}_T{i:04d}"] = (f"발화 T{i:02d}", c["text"])
+    with pymupdf.open(src / "selfrec_meta_L01_slides_original.pdf") as doc:
+        pages = [[b[4] for b in p.get_text("blocks", sort=True) if b[6] == 0] for p in doc]
+    for c in chunk_slides(pages, bge_token_spans()):
+        docs[f"{lecture}_D{c.page_no}_{c.part}"] = (f"교안 {c.page_no}쪽", c.text)
+    return docs
+
+
+def search_items(labels: Path, select: Path, opinions: Path, selfrec: Path) -> list[dict]:
+    """시험 문항(제외 라벨 빼고) → [{qid, question_text, lecture_id}]."""
+    sel = {r["pair_id"]: r for r in read_jsonl(select / "selected.jsonl")}
+    items = []
+    for r in read_jsonl(labels):
+        if r["label"] == "EXCLUDE":
+            continue
+        s = sel[r["pair_id"]]
+        items.append({"qid": r["pair_id"], "question_text": s["question_text"], "lecture_id": s["lecture_id"]})
+    for r in read_jsonl(opinions):
+        items.append({"qid": r["opinion_id"], "question_text": r["question_text"], "lecture_id": r["lecture_id"]})
+    for r in read_jsonl(selfrec):
+        items.append({"qid": r["q_id"], "question_text": r["question_text"], "lecture_id": r["lecture_id"]})
+    return items
+
+
+def cmd_search(a) -> None:
+    """질문마다 같은 강의 안에서 후보 20개(rc-v1 하이브리드 + RRF).
+    서비스(백엔드 qa.py)는 BM25 IDF를 강연 하나 안에서 구하므로, 강의마다 검색기를 따로 만든다."""
+    from retrieval.config import DEFAULT_CONFIG
+    from retrieval.embedding import CachedEmbedder, FakeEmbedder, GeminiEmbedder
+    from retrieval.search import HybridSearcher, SearchDoc
+
+    corpus, garbled = load_corpus(a.synth)
+    corpus = {k: dict(v) for k, v in corpus.items()}
+    corpus[SELF_LECTURE] = selfrec_corpus()
+    items = search_items(a.labels, a.select, a.opinions, a.selfrec)
+    if a.embedder == "gemini":
+        cfg = DEFAULT_CONFIG
+        embedder = CachedEmbedder(GeminiEmbedder(model=cfg.embedding_model, dim=cfg.embedding_dim),
+                                  Path("data/interim/search/emb_cache.jsonl"))
+    else:
+        embedder = FakeEmbedder()
+    by_lec: dict[str, list[dict]] = collections.defaultdict(list)
+    for it in items:
+        by_lec[it["lecture_id"]].append(it)
+    missing = sorted(set(by_lec) - set(corpus))
+    if missing:
+        sys.exit(f"색인 없는 강의: {missing}")
+    out_rows, sizes = [], {}
+    for lec in sorted(by_lec):
+        docs = [SearchDoc(doc_id=e, text=t, lecture_id=lec,
+                          evidence_type="TRANSCRIPT" if re.search(r"_T\d+$", e) else "DOCUMENT")
+                for e, (_, t) in sorted(corpus[lec].items())]
+        sizes[lec] = {"docs": len(docs), "questions": len(by_lec[lec])}
+        searcher = HybridSearcher(docs, embedder)
+        lists = searcher.search_many([(it["question_text"], lec) for it in by_lec[lec]])
+        for it, cands in zip(by_lec[lec], lists, strict=True):
+            out_rows.append({**it, "candidates": cands})
+        print(lec, sizes[lec], flush=True)
+    a.out.mkdir(parents=True, exist_ok=True)
+    write_jsonl(a.out / "candidates.jsonl", out_rows)
+    short = sum(1 for r in out_rows if len(r["candidates"]) < 20)
+    meta = {"embedder": a.embedder, "config": "rc-v1 (retrieval DEFAULT_CONFIG)", "per_lecture_index": True,
+            "questions": len(out_rows), "lectures": sizes, "fewer_than_20": short,
+            "garbled_slides_dropped": garbled,
+            "selfrec_index": "stt/chunks.jsonl + 원본 PDF chunk_slides(서비스 방식)"}
+    (a.out / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
+    keys = ("questions", "fewer_than_20", "garbled_slides_dropped")
+    print(json.dumps({k: meta[k] for k in keys}, ensure_ascii=False))
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -691,6 +776,15 @@ def main() -> None:
     s.add_argument("--synth", type=Path, default=SYN)
     s.add_argument("--out", type=Path, required=True)
     s.set_defaults(fn=cmd_gold_read)
+    s = sub.add_parser("search", help="시험 문항마다 같은 강의 후보 20개(강의별 색인)")
+    s.add_argument("--labels", type=Path, default=TEST_DIR / "labels-v4" / "labels.jsonl")
+    s.add_argument("--select", type=Path, default=TEST_DIR / "select-v4")
+    s.add_argument("--opinions", type=Path, default=TEST_DIR / "opinion-v1" / "opinion_questions.jsonl")
+    s.add_argument("--selfrec", type=Path, default=Path("data/interim/test-selfrec/questions-v1/questions.jsonl"))
+    s.add_argument("--synth", type=Path, default=SYN)
+    s.add_argument("--embedder", choices=("fake", "gemini"), default="fake")
+    s.add_argument("--out", type=Path, required=True)
+    s.set_defaults(fn=cmd_search)
     a = ap.parse_args()
     if getattr(a, "out", None) and a.cmd in ("labels", "opinion"):
         a.out.mkdir(parents=True, exist_ok=True)
