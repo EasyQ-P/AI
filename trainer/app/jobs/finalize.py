@@ -16,5 +16,6 @@ def finalize_evaluation(session: Session, job: RegJob) -> None:
         raise ValueError(f"evaluation result missing: {job.job_id}")
     evaluation.threshold = report.pop("threshold")
     evaluation.roc_points = report.pop("roc_points")
-    report.pop("valid_roc_points", None)  # 검증셋 곡선은 리포트 파일에만 둔다
+    evaluation.baselines = report.pop("baselines", None)
+    evaluation.llm_only = report.pop("llm_only", None)
     evaluation.metrics = report

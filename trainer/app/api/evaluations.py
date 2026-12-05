@@ -3,14 +3,19 @@
 - 7.4.12: fp16 변환본(export 작업)을 평가한다. eval-NNNN 작업과 같은 번호의 reg_evaluations 행을 함께 만든다.
   검증셋으로 fp16 하락 · τ를 정하고, 데이터셋에 시험셋이 있으면 τ를 고정한 채 시험셋 지표를 잰다(6.4.8).
   시험셋이 없으면 test_set_version = null(등록 불가). 리포트 파일은 {DATA_ROOT}/evaluations/eval-NNNN.json.
+  with_baselines면 베이스라인 3종도 같은 시험셋으로 잰다: ②는 학과 서버 GPU, ①③은 로컬 점수 파일
+  (baseline_scores_path, design-changes 18번). 같은 검증 · 시험셋의 이전 결과가 있으면 재사용한다.
 - 7.4.13: 평가 결과. 평가 작업이 실패했으면 607.
 - 7.4.14: 아직 뼈대.
 """
 
+import json
+from pathlib import Path
 from typing import Annotated, Optional
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
@@ -19,6 +24,8 @@ from app.core.timefmt import to_kst_iso
 from app.db import get_session
 from app.db.models import RegDataset, RegEvaluation, RegJob
 from app.jobs.runner import submit_job
+from modules.evaluate.baselines import EVALUATORS, FILE_EVALUATORS
+from modules.train.config import DEFAULT_CONFIG
 
 router = APIRouter(tags=["evaluations"])
 EVALUATIONS_DIR = "evaluations"
@@ -34,6 +41,73 @@ class CreateEvaluationRequest(BaseModel):
     dataset_version: str = Field(min_length=1, max_length=20)
     max_fpr: float = Field(default=0.04, gt=0, le=0.5)
     with_baselines: bool = True
+    # ①③ 로컬 점수 파일(design-changes 18번). DATA_ROOT/upload 안에 둔다. 없으면 이전 평가 결과를 재사용한다
+    baseline_scores_path: Optional[str] = Field(default=None, min_length=1, max_length=500)
+
+
+def _score_file(path: str) -> tuple:
+    """점수 파일 위치를 확인하고 (경로, 들어 있는 평가자)를 돌려준다. 내용 검사는 평가 작업이 한다."""
+    upload_root = (get_settings().data_root / "upload").resolve()
+    try:
+        resolved = Path(path).resolve()
+        resolved.relative_to(upload_root)
+    except (OSError, ValueError):
+        raise TrainerError(Code.PARAM_OUT_OF_RANGE, "baseline_scores_path must be inside DATA_ROOT/upload") from None
+    try:
+        data = json.loads(resolved.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raise TrainerError(Code.PARAM_OUT_OF_RANGE, "baseline_scores_path is not a readable JSON file") from None
+    if not isinstance(data, dict):
+        raise TrainerError(Code.PARAM_OUT_OF_RANGE, "baseline score file must be a JSON object")
+    return str(resolved), {name for name in FILE_EVALUATORS if data.get(name) is not None}
+
+
+def _reusable(session: Session, dataset: RegDataset) -> list:
+    """같은 검증 · 시험셋 버전으로 끝난 이전 평가들의 (evaluation_id, 베이스라인 목록), 최근 것부터(6.4.8 재사용)."""
+    rows = session.execute(
+        select(RegEvaluation.evaluation_id, RegEvaluation.baselines)
+        .join(RegJob, RegJob.job_id == RegEvaluation.evaluation_id)
+        .where(RegJob.status == "SUCCEEDED",
+               RegEvaluation.validation_set_version == dataset.validation_set_version,
+               RegEvaluation.test_set_version == dataset.test_set_version,
+               RegEvaluation.baselines.is_not(None))
+        .order_by(RegEvaluation.created_at.desc(), RegEvaluation.evaluation_id.desc())
+    ).all()
+    return [(evaluation_id, baselines) for evaluation_id, baselines in rows]
+
+
+def _baseline_spec(session: Session, body: "CreateEvaluationRequest", dataset: RegDataset, export: dict) -> dict:
+    """이번에 새로 잴 베이스라인과 재사용할 베이스라인을 정한다.
+
+    ①③은 점수 파일에 있으면 새로 재고, 없으면 같은 검증 · 시험셋의 이전 결과를 재사용한다.
+    ②는 같은 검증 · 시험셋 · 같은 기반 모델의 이전 결과가 있으면 재사용하고, 없으면 GPU로 잰다.
+    """
+    score_path, from_file = _score_file(body.baseline_scores_path) if body.baseline_scores_path else (None, set())
+    train_job = session.get(RegJob, export.get("train_job_id") or "")
+    base_model = ((train_job.config if train_job is not None else None) or {}).get("base_model") \
+        or DEFAULT_CONFIG["base_model"]
+    previous = _reusable(session, dataset)
+    reused, pretrained_dir = [], None
+    for evaluator in EVALUATORS:
+        if evaluator in from_file:
+            continue
+        found = None
+        for evaluation_id, baselines in previous:
+            for entry in baselines or []:
+                if entry.get("evaluator") != evaluator or entry.get("max_fpr") != body.max_fpr:
+                    continue  # τ 선정 규칙(max_fpr)이 같아야 재사용한다
+                if evaluator == "PRETRAINED" and (entry.get("config") or {}).get("base_model") != base_model:
+                    continue
+                found = {**entry, "reused": True, "reused_from": entry.get("reused_from") or evaluation_id}
+                break
+            if found:
+                break
+        if found:
+            reused.append(found)
+        elif evaluator == "PRETRAINED":
+            pretrained_dir = base_model
+    return {"pretrained_dir": pretrained_dir, "base_model": base_model,
+            "baseline_scores_path": score_path, "reused": reused}
 
 
 def _export_result(session: Session, export_job_id: str) -> dict:
@@ -71,6 +145,8 @@ def create_evaluation(body: CreateEvaluationRequest, session: Annotated[Session,
         "test_set_version": dataset.test_set_version,
         "evaluations_root": str(get_settings().data_root / EVALUATIONS_DIR),
     }
+    if body.with_baselines and dataset.test_set_version:  # 베이스라인은 시험셋으로 잰다
+        payload["baselines"] = _baseline_spec(session, body, dataset, export)
 
     def add_evaluation(job_session: Session, job_id: str) -> None:
         job_session.add(RegEvaluation(

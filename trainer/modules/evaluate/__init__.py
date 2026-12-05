@@ -283,10 +283,12 @@ def evaluate(
     factory: Optional[ScorerFactory] = None,
     report: Optional[Callable[..., None]] = None,
     check_cancel: Optional[Callable[[], None]] = None,
+    baselines: Optional["BaselineRequest"] = None,
 ) -> EvalResult:
     """6.4.8 1~3: 검증셋으로 fp16 하락 확인 · τ 선정, 시험셋이 있으면 τ를 고정한 채 시험셋 지표를 잰다.
 
     시험셋 결과를 보고 τ를 고치지 않는다. 시험셋이 없으면 검증셋 결과만 내고 시험셋 칸은 비운다.
+    baselines를 주면 같은 검증 · 시험셋으로 베이스라인(6.4.8 5)도 잰다(modules.evaluate.baselines).
     """
     report = report or (lambda **_: None)
     check_cancel = check_cancel or (lambda: None)
@@ -298,7 +300,17 @@ def evaluate(
         raise ValueError("validation set needs both answerable and escalation questions")
     test_path = dataset_dir / TEST_FILE
     test_rows = load_rows(test_path) if test_path.exists() else None
-    progress = _Progress(2 * _pairs(valid_rows) + _pairs(test_rows or []), report, check_cancel)
+    if test_rows is None:
+        baselines = None  # 베이스라인은 시험셋으로 잰다
+    file_scores = {}
+    if baselines is not None and baselines.score_file is not None:  # GPU를 쓰기 전에 파일부터 확인한다
+        from modules.evaluate.baselines import read_score_file
+
+        file_scores = read_score_file(baselines.score_file, valid_rows, test_rows or [],
+                                      baselines.validation_set_version, baselines.test_set_version)
+    pretrained = baselines is not None and baselines.pretrained_dir is not None
+    extra = _pairs(valid_rows) + _pairs(test_rows or []) if pretrained else 0
+    progress = _Progress(2 * _pairs(valid_rows) + _pairs(test_rows or []) + extra, report, check_cancel)
 
     check_cancel()
     scorer = factory.open(Path(fp32_dir), "fp32")
@@ -345,15 +357,45 @@ def evaluate(
     out["roc_points"] = roc_points([s for _, s in test_eval], [r.target for r, _ in test_eval])
     out["service_metrics"] = service_metrics(test_rows, test16, tau)
     questions["test"] = question_records(test_rows, test16)
+    if baselines is None:
+        return EvalResult(out, questions)
+
+    from modules.evaluate.baselines import EVALUATORS, SplitScores, baseline_result
+
+    computed = dict(file_scores)
+    if pretrained:
+        check_cancel()
+        scorer = factory.open(Path(baselines.pretrained_dir), "fp16")
+        try:
+            pre_valid = candidate_probs(scorer, valid_rows, progress)
+            pre_test = candidate_probs(scorer, test_rows, progress)
+        finally:
+            scorer.close()
+        computed["PRETRAINED"] = (
+            {"base_model": baselines.base_model},
+            SplitScores([best(p) for p in pre_valid], pre_valid),
+            SplitScores([best(p) for p in pre_test], pre_test),
+        )
+    out["baselines"] = []
+    for name in EVALUATORS:
+        if name in computed:
+            config, valid, test = computed[name]
+            out["baselines"].append(baseline_result(name, config, valid_rows, valid, test_rows, test, max_fpr))
     return EvalResult(out, questions)
+
+
+@dataclass
+class BaselineRequest:
+    """이번 평가에서 새로 잴 베이스라인. 재사용하는 베이스라인은 API가 따로 붙인다."""
+
+    pretrained_dir: Optional[Path] = None  # ② 파인튜닝 전 모델(없으면 ②를 재지 않는다)
+    base_model: str = ""
+    score_file: Optional[dict] = None      # ①③ 로컬 점수 파일 내용(design-changes 18번)
+    validation_set_version: Optional[str] = None
+    test_set_version: Optional[str] = None
 
 
 def evaluate_validation(fp16_dir: Path, fp32_dir: Path, dataset_dir: Path, max_fpr: float = 0.04,
                         **kwargs: Any) -> dict:
     """evaluate의 리포트만(예전 이름 유지)."""
     return evaluate(fp16_dir, fp32_dir, dataset_dir, max_fpr, **kwargs).report
-
-
-def run_baselines(dataset_version: str, llm_model_id: str, prompt_version: str):
-    """베이스라인 3종 결과와 τ_LLM."""
-    raise NotImplementedError

@@ -1,6 +1,7 @@
 """변환 · 평가 시험용 가짜 백엔드. torch 없이 흐름(파일 · 지연 p95 · AUC · τ · 결과 옮기기)만 확인한다.
 
 채점 규칙: 근거에 "[pos]"가 있으면 로짓 +2, 없으면 -2 → 시그모이드 약 0.881 / 0.119.
+모델 폴더 이름이 "pretrained"면(베이스라인 ②) 모든 쌍에 0을 준다.
 FLIP_FP16에 True를 주면 fp16 채점기가 답변 가능 질문 하나의 점수를 낮춰 fp16 하락을 만든다.
 """
 
@@ -21,12 +22,15 @@ class FakeExportBackend:
 
 
 class FakeScorer:
-    def __init__(self, precision: str, flip: bool):
+    def __init__(self, precision: str, flip: bool, pretrained: bool = False):
         self.precision = precision
         self.flip = flip
+        self.pretrained = pretrained
         self.closed = False
 
     def score(self, items) -> list:
+        if self.pretrained:  # 파인튜닝 전 모델: 모두 같은 점수(AUC 0.5)
+            return [0.0] * len(items)
         out = []
         for question, evidence in items:
             logit = 2.0 if "[pos]" in evidence else -2.0
@@ -46,7 +50,7 @@ class FakeScorerFactory:
 
     def open(self, model_dir: Path, precision: str) -> FakeScorer:
         assert Path(model_dir).is_dir()
-        scorer = FakeScorer(precision, self.flip)
+        scorer = FakeScorer(precision, self.flip, pretrained=Path(model_dir).name == "pretrained")
         self.opened.append((Path(model_dir).name, precision, scorer))
         return scorer
 

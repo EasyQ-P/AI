@@ -87,7 +87,8 @@ def test_api_evaluation_with_test_set_writes_report_and_log(client, tmp_path, mo
     assert wait_done(export_id).status == "SUCCEEDED"
 
     r = test_client.post("/api/v1/evaluations", headers=KEY,
-                         json={"target": {"export_job_id": export_id}, "dataset_version": "ds-v2"})
+                         json={"target": {"export_job_id": export_id}, "dataset_version": "ds-v2",
+                               "with_baselines": False})
     evaluation_id = r.json()["data"]["evaluation_id"]
     assert wait_done(evaluation_id).status == "SUCCEEDED"
     data = test_client.get(f"/api/v1/evaluations/{evaluation_id}", headers=KEY).json()["data"]
