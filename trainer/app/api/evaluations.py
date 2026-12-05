@@ -1,9 +1,9 @@
 """7.4.12~7.4.14 평가 · 비교 (T-09, T-10).
 
-- 7.4.12: fp16 변환본(export 작업)을 검증셋으로 평가한다. eval-NNNN 작업과 같은 번호의 reg_evaluations 행을 함께 만든다.
-  지금은 검증셋 부분(fp32 · fp16 AUC, fp16 하락, τ, roc_points)만 잰다 → test_set_version = null(design-changes 15번).
-  시험셋 지표 · 베이스라인(with_baselines)은 시험셋이 나온 뒤 붙인다. 등록된 버전(model_version) 평가도 그때.
-- 7.4.13: 평가 결과. 시험셋 지표 · 베이스라인 칸은 null로 둔다. 평가 작업이 실패했으면 607.
+- 7.4.12: fp16 변환본(export 작업)을 평가한다. eval-NNNN 작업과 같은 번호의 reg_evaluations 행을 함께 만든다.
+  검증셋으로 fp16 하락 · τ를 정하고, 데이터셋에 시험셋이 있으면 τ를 고정한 채 시험셋 지표를 잰다(6.4.8).
+  시험셋이 없으면 test_set_version = null(등록 불가). 리포트 파일은 {DATA_ROOT}/evaluations/eval-NNNN.json.
+- 7.4.13: 평가 결과. 평가 작업이 실패했으면 607.
 - 7.4.14: 아직 뼈대.
 """
 
@@ -13,6 +13,7 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from app.core.config import get_settings
 from app.core.errors import Code, TrainerError, not_implemented, ok
 from app.core.timefmt import to_kst_iso
 from app.db import get_session
@@ -20,6 +21,7 @@ from app.db.models import RegDataset, RegEvaluation, RegJob
 from app.jobs.runner import submit_job
 
 router = APIRouter(tags=["evaluations"])
+EVALUATIONS_DIR = "evaluations"
 
 
 class EvaluationTarget(BaseModel):
@@ -64,6 +66,10 @@ def create_evaluation(body: CreateEvaluationRequest, session: Annotated[Session,
         "dataset_dir": dataset.storage_uri,
         "max_fpr": body.max_fpr,
         "latency_p95_ms": export.get("latency_p95_ms"),
+        "dataset_version": dataset.dataset_version,
+        "validation_set_version": dataset.validation_set_version,
+        "test_set_version": dataset.test_set_version,
+        "evaluations_root": str(get_settings().data_root / EVALUATIONS_DIR),
     }
 
     def add_evaluation(job_session: Session, job_id: str) -> None:
@@ -72,14 +78,14 @@ def create_evaluation(body: CreateEvaluationRequest, session: Annotated[Session,
             target={"export_job_id": target.export_job_id},
             dataset_version=dataset.dataset_version,
             validation_set_version=dataset.validation_set_version,
-            test_set_version=None,  # 검증셋 부분만(design-changes 15번)
+            test_set_version=dataset.test_set_version,
             retrieval_config_version=dataset.retrieval_config_version,
         ))
 
     evaluation_id = submit_job("eval", payload, on_create=add_evaluation)
     job = session.get(RegJob, evaluation_id)
-    return ok({"evaluation_id": evaluation_id, "status": job.status if job is not None else "QUEUED"},
-              "validation-only evaluation (test-set metrics and baselines come with the test set)")
+    message = "evaluation queued" if dataset.test_set_version else "validation-only evaluation (no test set)"
+    return ok({"evaluation_id": evaluation_id, "status": job.status if job is not None else "QUEUED"}, message)
 
 
 @router.get("/evaluations/{evaluation_id}")
