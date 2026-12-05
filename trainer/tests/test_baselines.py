@@ -148,5 +148,11 @@ def test_api_baselines_then_reuse(client, tmp_path, monkeypatch):  # noqa: F811
     data3 = test_client.get(f"/api/v1/evaluations/{third}", headers=KEY).json()["data"]
     # τ 규칙이 다르면 재사용하지 않는다: ②만 새로 재고 ①③은 점수 파일이 없어 빠진다
     assert [b["evaluator"] for b in data3["baselines"]] == ["PRETRAINED"] and data3["llm_only"] is None
+    fourth = test_client.post("/api/v1/evaluations", headers=KEY,
+                              json={**body, "llm_prompt_version": "llm-only-v2"}).json()["data"]["evaluation_id"]
+    assert wait_done(fourth).status == "SUCCEEDED"
+    data4 = test_client.get(f"/api/v1/evaluations/{fourth}", headers=KEY).json()["data"]
+    # 프롬프트 버전이 다르면 ③은 재사용하지 않는다(①②는 재사용)
+    assert [b["evaluator"] for b in data4["baselines"]] == ["SIMILARITY", "PRETRAINED"]
     with factory() as session:
         assert session.get(RegEvaluation, first).baselines[0]["evaluator"] == "SIMILARITY"

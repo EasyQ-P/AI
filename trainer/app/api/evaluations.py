@@ -45,6 +45,9 @@ class CreateEvaluationRequest(BaseModel):
     with_baselines: bool = True
     # ①③ 로컬 점수 파일(design-changes 18번). DATA_ROOT/upload 안에 둔다. 없으면 이전 평가 결과를 재사용한다
     baseline_scores_path: Optional[str] = Field(default=None, min_length=1, max_length=500)
+    # ③ 재사용 기준(점수 파일이 없을 때). 서비스 LLM_ONLY 모델 ID와 같게 둔다
+    llm_model_id: str = Field(default="claude-sonnet-5-5", min_length=1, max_length=100)
+    llm_prompt_version: str = Field(default="llm-only-v1", min_length=1, max_length=40)
 
 
 def _score_file(path: str) -> tuple:
@@ -98,7 +101,12 @@ def _baseline_spec(session: Session, body: "CreateEvaluationRequest", dataset: R
             for entry in baselines or []:
                 if entry.get("evaluator") != evaluator or entry.get("max_fpr") != body.max_fpr:
                     continue  # τ 선정 규칙(max_fpr)이 같아야 재사용한다
-                if evaluator == "PRETRAINED" and (entry.get("config") or {}).get("base_model") != base_model:
+                config = entry.get("config") or {}
+                if evaluator == "PRETRAINED" and config.get("base_model") != base_model:
+                    continue
+                # ③은 서비스가 지금 쓰는 프롬프트 버전 · 모델 ID와 같아야 재사용한다(9.2)
+                if evaluator == "SONNET_ONLY" and (config.get("llm_prompt_version") != body.llm_prompt_version
+                                                   or config.get("llm_model_id") != body.llm_model_id):
                     continue
                 found = {**entry, "reused": True, "reused_from": entry.get("reused_from") or evaluation_id}
                 break

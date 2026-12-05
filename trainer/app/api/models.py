@@ -151,16 +151,26 @@ def register_model(body: RegisterModelRequest, session: Annotated[Session, Depen
     export = export_job.result if export_job is not None and isinstance(export_job.result, dict) else {}
     if not export.get("model_uri"):
         raise TrainerError(Code.NOT_FOUND, f"evaluation is not of an fp16 export: {body.evaluation_id}")
+    # 같은 변환본(같은 가중치)의 평가들: 이미 등록됐으면 610, 시험셋 사용 횟수는 모델 하나에 한 번만 센다
+    same_export = [e for e in session.scalars(select(RegEvaluation)).all()
+                   if isinstance(e.target, dict) and e.target.get("export_job_id") == export_job_id]
+    same_ids = [e.evaluation_id for e in same_export]
     registered = session.scalars(select(RegModel.model_version)
-                                 .where(RegModel.evaluation_id == evaluation.evaluation_id)).first()
+                                 .where(RegModel.evaluation_id.in_(same_ids))).first()
     if registered is not None:
-        raise TrainerError(Code.MODEL_STATE, f"evaluation already registered as {registered}")
+        raise TrainerError(Code.MODEL_STATE, f"{export_job_id} already registered as {registered}")
 
-    # 그 평가가 처음 등록 판단에 쓰이면 통과 여부와 관계없이 시험셋 사용 횟수를 1 올린다(7.4.16)
+    # 그 모델이 그 시험셋으로 처음 등록 판단을 받으면 통과 여부와 관계없이 시험셋 사용 횟수를 1 올린다(7.4.16).
+    # 같은 변환본을 다시 평가한 경우(베이스라인을 붙인 재평가 등)는 앞서 센 값을 그대로 쓴다(9.2)
     if evaluation.test_set_version and evaluation.test_use_count is None:
-        test_set = session.get(RegTestSet, evaluation.test_set_version)
-        test_set.test_use_count += 1
-        evaluation.test_use_count = test_set.test_use_count
+        counted = [e.test_use_count for e in same_export
+                   if e.test_set_version == evaluation.test_set_version and e.test_use_count is not None]
+        if counted:
+            evaluation.test_use_count = max(counted)
+        else:
+            test_set = session.get(RegTestSet, evaluation.test_set_version)
+            test_set.test_use_count += 1
+            evaluation.test_use_count = test_set.test_use_count
         session.commit()
     metrics = evaluation.metrics or {}
     failures = registration_failures(evaluation.test_set_version, metrics, evaluation.baselines)

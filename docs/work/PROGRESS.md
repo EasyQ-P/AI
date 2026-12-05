@@ -251,6 +251,12 @@ A-3 검수(엄윤종) → 엄윤종 최종 데이터셋 ┐
     - 7.4.12 시험셋 지표(τ 고정, ROC-AUC · 오답 즉답률 · TPR + 95% 구간, 라벨별 이관율, 질문 출처별, 쌍 단위 AUC, 검색 보조 지표) · 평가 리포트 파일 · 실행 로그
     - 베이스라인: ② PRETRAINED는 서버 GPU, ①③은 **로컬 점수 파일(design-changes 18, 12/5 결정)** → `baseline_scores_path`. ③ Sonnet 배치(약 $6)는 실행 전 승인
     - 7.4.16 등록(조건 · 시험셋 사용 횟수 · 패키지 · manifest) · 7.4.14 비교 · 7.4.22 전환(8001 적재 점검) · 7.4.23 롤백
+    - [x] 코드(12/5): 639a2f6 시험셋 평가 · 리포트 파일 · 실행 로그 / 3ce40e6 베이스라인 · `scripts/eval/baseline_scores.py` / 5d6064a 등록 · 비교 · 전환 · 롤백 · `/internal/check`. pytest 372 통과
+    - [x] Codex 검토(12/5) 반영: 등록에 max_fpr = 0.04 확인, 같은 변환본 재평가는 시험셋 사용 횟수 한 번 · 등록 한 번, ③ 재사용은 프롬프트 버전 · 모델 ID 일치 때만, 배포 점검은 keepalive 적재 · 다른 점검과 겹치면 609, 질문 번호 중복 검사, 전환 · 롤백 직렬화. 남긴 것(고려): 후보 0개 이관 대상은 평가에서 빠짐(검증셋과 같은 규칙, ds-v2는 해당 없음 추정)
+    - [ ] dev PR(승인 뒤)
+    - [ ] 학과 서버: 코드 반영 · 8000 · 8001 재시작 → export-0001을 ds-v2로 평가(②는 GPU, ①③은 점수 파일 올린 뒤 재평가 또는 첫 평가에 같이) → 등록 → 전환
+    - [ ] ①③ 점수: ds-v2 `validation.jsonl` · `test.jsonl`을 로컬로 받기(승인) → ① Gemini(캐시) → ③ Sonnet 배치(약 $6, 승인) → `upload/`에 올리기
+    - 질문: design-changes 19(7.4.14 자동 평가 대신 "먼저 평가") 결정
   - 남은 순서: 백엔드 연결 마무리(위) → τ_LLM · 답변 프롬프트 검증셋 측정(Sonnet 배치 약 $5, 승인 필요) → answer-v2 · llm-only-v2 제안(의견 질문 규칙 · "충분" 정의 · 그림 · 표만 가리키는 근거는 INSUFFICIENT) → 시험셋(엄윤종) 뒤 등록 · 배포
   - 지움(12/3, 최의찬 결정): `trainer/requirements-server.txt` · `requirements-gpu-server.txt`(.pylib 직접 설치용, 이제 안 씀)
 - **12/1 기준 정리** — PR #16(변환 · 검증 평가) · #17(노트북 GPU 확인) · #18(추론 · keepalive · GPU 잠금) · #19(시험 서빙) dev 머지, `retrieval-v0.1.0` 태그 push. 브랜치 `feature/prep-v03`: LLM_ONLY 프롬프트 이전(retrieval 0.2.0) · 장애 번호 재시도(A6) · server-train.md 9 · 10번(변환 · 평가 · 8001 · 시험 서빙). PR은 사용자 승인 뒤.

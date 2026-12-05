@@ -14,6 +14,7 @@ MAX_FALSE_ANSWER_RATE = 0.05
 MIN_TPR = 0.5
 MAX_PRECISION_DROP = 0.01
 MAX_LATENCY_P95_MS = 500.0
+REQUIRED_MAX_FPR = 0.04
 
 
 def value(metric: Any) -> Optional[float]:
@@ -30,6 +31,8 @@ def registration_failures(test_set_version: Optional[str], metrics: dict, baseli
     if not test_set_version:
         return ["test_set: evaluation has no test set (validation-only evaluation)"]
     failures = []
+    if value(metrics.get("max_fpr")) != REQUIRED_MAX_FPR:  # τ는 검증셋 FPR 4% 지점이어야 한다(4.3)
+        failures.append(f"max_fpr {metrics.get('max_fpr')} != {REQUIRED_MAX_FPR}")
     auc = value(metrics.get("roc_auc"))
     far = value(metrics.get("false_answer_rate"))
     tpr = value(metrics.get("tpr"))

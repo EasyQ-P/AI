@@ -143,6 +143,9 @@ def load_rows(path: Path) -> list:
             candidate_ids=[str(c.get("evidence_id", k)) for k, c in enumerate(candidates)],
             evidences=[c["evidence_text"] for c in candidates],
         ))
+    ids = [r.question_id for r in rows]
+    if len(set(ids)) != len(ids):  # 점수 파일 · 리포트가 질문 번호로 이어지므로 겹치면 조용히 틀린다
+        raise ValueError(f"{Path(path).name}: duplicate eval_question_id")
     return rows
 
 

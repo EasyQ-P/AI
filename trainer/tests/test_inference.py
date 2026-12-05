@@ -291,6 +291,20 @@ def test_check_model_failure_and_gpu_busy(engine):
         eng.check_model(target("judge-v3"))
 
 
+def test_check_model_is_609_while_keepalive_loads(engine):
+    """모델을 셋 이상 올리지 않는다: keepalive 적재 중에는 점검을 받지 않는다."""
+    import threading
+
+    eng, factory, _, _ = engine
+    factory.gate["judge-v1"] = threading.Event()
+    eng.load_model(target("judge-v1"))
+    with pytest.raises(GpuBusy):
+        eng.check_model(target("judge-v2"))
+    factory.gate["judge-v1"].set()
+    wait_for(lambda: eng.status()["loaded"])
+    assert eng.check_model(target("judge-v2"))["checked_items"] == 5
+
+
 # ---- API (8000 → 8001) ------------------------------------------------------------------
 
 

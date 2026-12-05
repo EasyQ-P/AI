@@ -23,6 +23,7 @@ from app.core.trainlog import log_event
 from app.db import get_session
 from app.db.models import RegEvaluation, RegModel, RegTrialServing
 from app.deploy_rules import (
+    DEPLOY_LOCK,
     add_deployment,
     compare_models,
     deployment_view,
@@ -86,6 +87,12 @@ def _log(event: str, row, reason: Optional[str], extra: dict) -> None:
 @router.put("/deployment")
 def switch_deployment(body: SwitchRequest, session: Annotated[Session, Depends(get_session)]) -> dict:
     """7.4.22 서빙 버전 전환 (T-13)"""
+    with DEPLOY_LOCK:
+        session.expire_all()  # 잠금을 기다리는 사이 다른 요청이 바꾼 이력을 다시 읽는다
+        return _switch(body, session)
+
+
+def _switch(body: SwitchRequest, session: Session) -> dict:
     model = usable_model(session, body.model_version)
     if model.served_before:
         raise TrainerError(Code.MODEL_STATE, f"{model.model_version} was served before: use rollback")
@@ -110,6 +117,12 @@ def switch_deployment(body: SwitchRequest, session: Annotated[Session, Depends(g
 @router.post("/rollbacks")
 def rollback(body: RollbackRequest, session: Annotated[Session, Depends(get_session)]) -> dict:
     """7.4.23 롤백 (T-14). 이미 서빙해 검증된 버전이라 배포 비교 없이 적재 점검만 한다."""
+    with DEPLOY_LOCK:
+        session.expire_all()
+        return _rollback(body, session)
+
+
+def _rollback(body: RollbackRequest, session: Session) -> dict:
     current = latest_deployment(session)
     if body.target == "LLM_ONLY":
         row = add_deployment(session, "ROLLBACK", body.reason, None)

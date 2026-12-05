@@ -57,6 +57,14 @@ def test_evaluate_with_test_set(tmp_path):
     assert all("question_text" not in q and "tq" not in json.dumps(q) for q in tests.values())  # 원문 없음
 
 
+def test_duplicate_question_ids_fail(tmp_path):
+    dataset = write_dataset(tmp_path / "ds", with_test=True)
+    lines = (dataset / "test.jsonl").read_text(encoding="utf-8").splitlines()
+    (dataset / "test.jsonl").write_text("\n".join(lines + lines[:1]) + "\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="duplicate"):
+        evaluate(tmp_path, tmp_path, dataset, factory=FakeScorerFactory())
+
+
 def test_evaluate_without_test_set_keeps_validation_only(tmp_path):
     r = evaluate(tmp_path, tmp_path, write_dataset(tmp_path / "ds"), factory=FakeScorerFactory()).report
     assert "roc_auc" not in r and "service_metrics" not in r

@@ -6,6 +6,7 @@
 - 서빙 설정 한 행 추가(reg_deployments). 학습 쪽 정보의 원본이라 API 프로세스만 쓴다.
 """
 
+import threading
 from typing import Optional
 
 from sqlalchemy import select
@@ -15,6 +16,9 @@ from app.core.errors import Code, TrainerError
 from app.db.models import RegDeployment, RegEvaluation, RegJob, RegModel
 from app.serving import ServingTarget, get_inference_client, latest_deployment
 from modules.evaluate.criteria import compare, registration_failures, value
+
+# 전환 · 롤백은 비교 → 적재 점검 → 설정 추가를 한 번에 하나씩(중복 클릭으로 이력이 꼬이지 않게)
+DEPLOY_LOCK = threading.Lock()
 
 
 def model_evaluation(session: Session, model: RegModel, test_set_version: str) -> Optional[RegEvaluation]:

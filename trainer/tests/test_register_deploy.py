@@ -14,7 +14,7 @@ KEY = {"X-API-Key": get_settings().trainer_api_key}
 GOOD = {"roc_auc": {"value": 0.9, "ci_low": 0.87, "ci_high": 0.93},
         "false_answer_rate": {"value": 0.04, "ci_low": 0.02, "ci_high": 0.06},
         "tpr": {"value": 0.6, "ci_low": 0.53, "ci_high": 0.67},
-        "precision_auc_drop": 0.002, "latency_p95_ms": 95.0}
+        "precision_auc_drop": 0.002, "latency_p95_ms": 95.0, "max_fpr": 0.04}
 BASELINES = [{"evaluator": "SIMILARITY", "roc_auc": 0.7}, {"evaluator": "PRETRAINED", "roc_auc": 0.75},
              {"evaluator": "SONNET_ONLY", "roc_auc": 0.8, "threshold": 70}]
 LLM_ONLY = {"threshold": 70, "llm_model_id": "claude-sonnet-5-5", "llm_prompt_version": "llm-only-v1"}
@@ -105,6 +105,7 @@ def test_register_builds_package_and_counts_test_use(reg):
     ({**GOOD, "tpr": {"value": 0.4}}, BASELINES, "test-v1", "tpr"),
     ({**GOOD, "precision_auc_drop": 0.02}, BASELINES, "test-v1", "precision_auc_drop"),
     ({**GOOD, "latency_p95_ms": 600.0}, BASELINES, "test-v1", "latency_p95_ms"),
+    ({**GOOD, "max_fpr": 0.5}, BASELINES, "test-v1", "max_fpr"),
     (GOOD, BASELINES[:2], "test-v1", "baseline SONNET_ONLY missing"),
     (GOOD, [{**BASELINES[0], "roc_auc": 0.95}] + BASELINES[1:], "test-v1", "baseline SIMILARITY"),
     (GOOD, BASELINES, None, "test_set"),
@@ -195,6 +196,25 @@ def test_compare_without_base_evaluation_on_test_set(reg):
     assert cmp["data"]["deployable"] is False and "evaluate first" in cmp["data"]["reason"]
     assert client.post("/api/v1/comparisons", headers=KEY, json={
         "base_version": "judge-v9", "candidate_version": "judge-v1"}).json()["result_code"] == 613
+
+
+def test_reevaluated_export_counts_test_use_once_and_registers_once(reg):
+    """같은 변환본을 다시 평가(베이스라인을 붙인 재평가 등)해도 시험셋 사용 횟수는 한 번, 등록도 한 번."""
+    client, factory, _, tmp_path = reg
+    add_evaluation(factory, tmp_path, 1, baselines=BASELINES[:2])         # ③ 없음 → 615, 횟수 1
+    assert register(client, "eval-0001")["result_code"] == 615
+    with factory() as session:
+        session.add(RegJob(job_id="eval-0002", type="eval", status="SUCCEEDED"))
+        session.add(RegEvaluation(
+            evaluation_id="eval-0002", target={"export_job_id": "export-0001"}, dataset_version="ds-v2",
+            validation_set_version="val-v1", test_set_version="test-v1", retrieval_config_version="rc-v1",
+            threshold=0.81, metrics=dict(GOOD), baselines=BASELINES, llm_only=LLM_ONLY, roc_points=[]))
+        session.commit()
+    assert register(client, "eval-0002")["result_code"] == 200
+    with factory() as session:
+        assert session.get(RegTestSet, "test-v1").test_use_count == 1
+        assert session.get(RegEvaluation, "eval-0002").test_use_count == 1
+    assert register(client, "eval-0001")["result_code"] == 610  # 같은 가중치 중복 등록 안 함
 
 
 def test_rollback_previous_without_history_is_610(reg):
