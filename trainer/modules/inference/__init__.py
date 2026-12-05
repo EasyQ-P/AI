@@ -114,6 +114,34 @@ class JudgeEngine:
                                  name=f"load-{target.model_version}").start()
             return self._status_locked()
 
+    def check_model(self, target: Target) -> dict:
+        """배포 전 점검(7.4.22 · 7.4.23): 새 모델을 기존 모델과 나란히 올려 점검 질문 5건을 채점하고 내린다.
+
+        서빙 중인 모델은 그대로 둔다(교체는 서비스 keepalive가 새 서빙 설정으로 한다). 다른 쪽이 GPU를 쓰면 GpuBusy,
+        적재 · 채점이 실패하면 ValueError(사유). 동기로 돈다.
+        """
+        with self._state:
+            if not self._holds_gpu() and not self.gpu_lock.try_acquire(f"inference-check:{target.model_version}"):
+                raise GpuBusy(self.gpu_lock.holder() or "unknown")
+            self._loaders += 1
+        scorer: Optional[Scorer] = None
+        try:
+            started = self.clock()
+            scorer = self.factory.open(Path(target.model_dir), "fp16")
+            scores = scorer.score(CHECK_ITEMS)
+            if len(scores) != len(CHECK_ITEMS) or not all(isinstance(s, float) and math.isfinite(s) for s in scores):
+                raise ValueError("check questions did not return finite scores")
+            return {"model_version": target.model_version, "checked_items": len(scores),
+                    "load_check_ms": int((self.clock() - started) * 1000)}
+        except Exception as exc:  # noqa: BLE001 — 어떤 실패든 서빙 중인 모델은 그대로 두고 사유만 돌려준다
+            raise ValueError(f"{type(exc).__name__}: {str(exc)[:200]}") from None
+        finally:
+            if scorer is not None:
+                scorer.close()
+            with self._state:
+                self._loaders -= 1
+                self._release_gpu_if_idle()
+
     def _holds_gpu(self) -> bool:
         return self._loaded is not None or self._loaders > 0
 

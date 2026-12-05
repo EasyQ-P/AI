@@ -6,7 +6,8 @@
   with_baselines면 베이스라인 3종도 같은 시험셋으로 잰다: ②는 학과 서버 GPU, ①③은 로컬 점수 파일
   (baseline_scores_path, design-changes 18번). 같은 검증 · 시험셋의 이전 결과가 있으면 재사용한다.
 - 7.4.13: 평가 결과. 평가 작업이 실패했으면 607.
-- 7.4.14: 아직 뼈대.
+- 7.4.14: 같은 시험셋의 두 버전 평가를 비교한다. 어느 한쪽에 그 시험셋 평가가 없으면 deployable = false와
+  "먼저 평가" 사유를 돌려준다(설계서의 자동 평가는 design-changes 19번).
 """
 
 import json
@@ -19,10 +20,11 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
-from app.core.errors import Code, TrainerError, not_implemented, ok
+from app.core.errors import Code, TrainerError, ok
 from app.core.timefmt import to_kst_iso
 from app.db import get_session
-from app.db.models import RegDataset, RegEvaluation, RegJob
+from app.db.models import RegDataset, RegEvaluation, RegJob, RegModel, RegTestSet
+from app.deploy_rules import compare_models
 from app.jobs.runner import submit_job
 from modules.evaluate.baselines import EVALUATORS, FILE_EVALUATORS
 from modules.train.config import DEFAULT_CONFIG
@@ -210,7 +212,22 @@ def get_evaluation(evaluation_id: str, session: Annotated[Session, Depends(get_s
     })
 
 
+class CompareRequest(BaseModel):
+    base_version: str = Field(min_length=1, max_length=20)
+    candidate_version: str = Field(min_length=1, max_length=20)
+    test_set_version: Optional[str] = Field(default=None, min_length=1, max_length=20)
+
+
 @router.post("/comparisons")
-async def compare_versions() -> dict:
-    """7.4.14 두 버전 비교 (T-10)"""
-    raise not_implemented("7.4.14")
+def compare_versions(body: CompareRequest, session: Annotated[Session, Depends(get_session)]) -> dict:
+    """7.4.14 두 버전 비교 (T-10). 시험셋 사용 횟수는 올리지 않는다."""
+    models = {}
+    for version in (body.base_version, body.candidate_version):
+        model = session.get(RegModel, version)
+        if model is None:
+            raise TrainerError(Code.NOT_FOUND, f"model not found: {version}")
+        models[version] = model
+    if body.test_set_version is not None and session.get(RegTestSet, body.test_set_version) is None:
+        raise TrainerError(Code.NOT_FOUND, f"test set not found: {body.test_set_version}")
+    return ok(compare_models(session, models[body.base_version], models[body.candidate_version],
+                             body.test_set_version))

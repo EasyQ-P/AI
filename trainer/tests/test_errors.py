@@ -74,7 +74,7 @@ def test_unknown_route_is_common_format():
 
 
 def test_stub_api_answers_600():
-    r = TestClient(app).post("/api/v1/comparisons", headers=KEY)
+    r = TestClient(app).post("/api/v1/collection-jobs", headers=KEY)
     assert r.status_code == 500
     assert r.json()["result_code"] == 600
 
