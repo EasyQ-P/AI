@@ -16,6 +16,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
+from app.core.errors import Code, TrainerError
 from app.db.models import RegDeployment, RegModel, RegTrialServing
 
 
@@ -103,6 +104,21 @@ class InferenceClient:
 
     def score(self, body: dict, timeout: float) -> dict:
         return self.call("POST", "/internal/score", body, timeout)
+
+    def check(self, target: ServingTarget, timeout: float = 180.0) -> dict:
+        """배포 전 적재 점검. 8001이 없거나 실패하면 TrainerError(605 · 609)."""
+        try:
+            payload = self.call("POST", "/internal/check", {
+                "model_version": target.model_version, "model_dir": target.model_dir, "threshold": target.threshold,
+            }, timeout)
+        except InferenceUnavailable as exc:
+            raise TrainerError(Code.DEPLOY_FAILED, f"inference process unavailable: {exc}") from None
+        code = payload.get("result_code")
+        if code == 200:
+            return payload.get("data") or {}
+        if code == int(Code.GPU_BUSY):
+            raise TrainerError(Code.GPU_BUSY, str(payload.get("result_msg") or "GPU busy"))
+        raise TrainerError(Code.DEPLOY_FAILED, str(payload.get("result_msg") or "load check failed"))
 
 
 _client: Optional[InferenceClient] = None

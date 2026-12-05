@@ -102,6 +102,17 @@ def internal_keepalive(body: KeepaliveBody) -> dict:
         raise TrainerError(Code.GPU_BUSY, f"GPU in use by {busy}") from None
 
 
+@app.post("/internal/check")
+def internal_check(body: KeepaliveBody) -> dict:
+    """배포 전 적재 점검(7.4.22 · 7.4.23). 서빙 중인 모델은 바꾸지 않는다."""
+    try:
+        return ok(get_engine().check_model(Target(body.model_version, body.model_dir, body.threshold)))
+    except GpuBusy as busy:
+        raise TrainerError(Code.GPU_BUSY, f"GPU in use by {busy}") from None
+    except ValueError as failed:
+        raise TrainerError(Code.DEPLOY_FAILED, f"load check failed: {failed}") from None
+
+
 @app.post("/internal/score")
 def internal_score(body: ScoreBody) -> dict:
     candidates = [{"evidence_id": c.evidence_id, "text": c.text} for c in body.candidates]

@@ -269,6 +269,42 @@ def test_check_items_are_five():
     assert len(CHECK_ITEMS) == 5
 
 
+def test_check_model_scores_and_unloads_without_touching_serving(engine):
+    """배포 전 적재 점검(7.4.22 · 7.4.23): 나란히 올려 채점하고 내린다. 서빙 모델 · 잠금은 그대로."""
+    eng, factory, lock, _ = engine
+    eng.load_model(target("judge-v1"))
+    wait_for(lambda: eng.status()["loaded"])
+    result = eng.check_model(target("judge-v2"))
+    assert result["model_version"] == "judge-v2" and result["checked_items"] == 5
+    assert factory.opened[-1].name == "judge-v2" and factory.opened[-1].closed
+    assert eng.status()["model_version"] == "judge-v1" and lock.owner is not None
+
+
+def test_check_model_failure_and_gpu_busy(engine):
+    eng, factory, lock, _ = engine
+    factory.fail.add("judge-v2")
+    with pytest.raises(ValueError):
+        eng.check_model(target("judge-v2"))
+    assert lock.owner is None and factory.opened[-1].closed  # 올라간 모델이 없으면 잠금을 놓는다
+    lock.other = "job:eval-0002"
+    with pytest.raises(GpuBusy):
+        eng.check_model(target("judge-v3"))
+
+
+def test_check_model_is_609_while_keepalive_loads(engine):
+    """모델을 셋 이상 올리지 않는다: keepalive 적재 중에는 점검을 받지 않는다."""
+    import threading
+
+    eng, factory, _, _ = engine
+    factory.gate["judge-v1"] = threading.Event()
+    eng.load_model(target("judge-v1"))
+    with pytest.raises(GpuBusy):
+        eng.check_model(target("judge-v2"))
+    factory.gate["judge-v1"].set()
+    wait_for(lambda: eng.status()["loaded"])
+    assert eng.check_model(target("judge-v2"))["checked_items"] == 5
+
+
 # ---- API (8000 → 8001) ------------------------------------------------------------------
 
 

@@ -44,5 +44,5 @@ select = ["E", "F", "I", "UP", "B"]
 known-first-party = ["app", "modules", "retrieval"]
 
 [tool.pytest.ini_options]
-testpaths = ["retrieval/tests", "trainer/tests", "scripts/search/tests", "scripts/data/tests"]
+testpaths = ["retrieval/tests", "trainer/tests", "scripts/search/tests", "scripts/data/tests", "scripts/eval/tests"]
 pythonpath = ["."]  # scripts.search.* import용

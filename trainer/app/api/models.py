@@ -6,9 +6,12 @@
 - 7.4.19: 메모만 바꾼다(삭제된 버전도 기록이므로 허용).
 - 7.4.20: 현재 서빙 버전과 직전 서빙 버전은 610. 레지스트리 행(지표 기록)은 남기고 status = DELETED,
   모델 패키지 폴더는 DATA_ROOT/models 안에 있을 때만 지운다.
-- 7.4.16 등록은 시험셋 평가가 있어야 해서 아직 뼈대(600)다(PROGRESS 단계 6 C).
+- 7.4.16: 시험셋 평가가 등록 조건(modules.evaluate.criteria)을 만족하면 변환본을 models/judge-vN으로 복사하고
+  manifest.json(4.4)을 쓴다. 그 평가가 처음 등록 판단에 쓰이면 통과 여부와 관계없이 시험셋 사용 횟수를 1 올린다.
+  미달이면 615(result_msg · data.failures에 미달 항목). 서빙 중인 버전이 있으면 같은 시험셋으로 비교해 deployable.
 """
 
+import json
 import logging
 import shutil
 from pathlib import Path
@@ -20,11 +23,19 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
-from app.core.errors import Code, TrainerError, not_implemented, ok
+from app.core.errors import Code, TrainerError, ok
 from app.core.timefmt import to_kst_iso
+from app.core.trainlog import log_event
 from app.db import get_session
-from app.db.models import RegDeployment, RegEvaluation, RegJob, RegModel
+from app.db.models import RegDeployment, RegEvaluation, RegJob, RegModel, RegTestSet
+from app.deploy_rules import compare_models, serving_custom_version
 from app.serving import latest_deployment
+from modules.evaluate.criteria import registration_failures, value
+from modules.export import sha256_file
+
+WEIGHTS_FILE = "model.safetensors"
+MANIFEST_FILE = "manifest.json"
+TRAIN_META_FILE = "train_meta.json"
 
 logger = logging.getLogger(__name__)
 
@@ -82,10 +93,135 @@ def _train_curve(session: Session, model: RegModel, evaluation: Optional[RegEval
     return train_job.curve
 
 
+class RegisterModelRequest(BaseModel):
+    evaluation_id: str = Field(min_length=1, max_length=20)
+    memo: Optional[str] = Field(default=None, max_length=500)
+
+
+def _next_version(session: Session) -> str:
+    versions = session.scalars(select(RegModel.model_version)).all()
+    numbers = [int(v.rsplit("-v", 1)[1]) for v in versions if v.rsplit("-v", 1)[-1].isdigit()]
+    return f"judge-v{max(numbers, default=0) + 1}"
+
+
+def _train_dataset_version(export: dict, evaluation: RegEvaluation) -> str:
+    """학습에 쓴 데이터셋 버전: 체크포인트의 train_meta.json. 없으면 평가 데이터셋 버전."""
+    try:
+        meta = json.loads((Path(export["checkpoint_uri"]) / TRAIN_META_FILE).read_text(encoding="utf-8"))
+        if isinstance(meta.get("dataset_version"), str):
+            return meta["dataset_version"]
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return evaluation.dataset_version
+
+
+def _build_package(export: dict, version: str, manifest: dict) -> Path:
+    """변환본 폴더를 models/judge-vN으로 복사하고 manifest.json을 쓴다. 임시 폴더에 만든 뒤 이름을 바꾼다."""
+    models_root = get_settings().data_root / MODELS_DIR
+    final = models_root / version
+    if final.exists():
+        raise TrainerError(Code.MODEL_STATE, f"model package already exists: {version}")
+    tmp = models_root / f".{version}.tmp"
+    try:
+        if tmp.exists():
+            shutil.rmtree(tmp)
+        shutil.copytree(export["model_uri"], tmp)
+        expected = export.get("artifact_sha256")
+        if expected and sha256_file(tmp / WEIGHTS_FILE) != expected:
+            raise TrainerError(Code.INTERNAL, f"weights checksum mismatch: {export.get('model_uri')}")
+        (tmp / MANIFEST_FILE).write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.rename(final)
+    except OSError as exc:
+        raise TrainerError(Code.INTERNAL, f"model package copy failed: {type(exc).__name__}") from None
+    finally:
+        if tmp.exists():
+            shutil.rmtree(tmp, ignore_errors=True)
+    return final
+
+
 @router.post("/models")
-async def register_model() -> dict:
+def register_model(body: RegisterModelRequest, session: Annotated[Session, Depends(get_session)]) -> dict:
     """7.4.16 모델 버전 등록 (T-12)"""
-    raise not_implemented("7.4.16")
+    evaluation = session.get(RegEvaluation, body.evaluation_id)
+    job = session.get(RegJob, body.evaluation_id)
+    if evaluation is None or job is None or job.status != "SUCCEEDED":
+        raise TrainerError(Code.NOT_FOUND, f"succeeded evaluation not found: {body.evaluation_id}")
+    export_job_id = (evaluation.target or {}).get("export_job_id")
+    export_job = session.get(RegJob, export_job_id or "")
+    export = export_job.result if export_job is not None and isinstance(export_job.result, dict) else {}
+    if not export.get("model_uri"):
+        raise TrainerError(Code.NOT_FOUND, f"evaluation is not of an fp16 export: {body.evaluation_id}")
+    # 같은 변환본(같은 가중치)의 평가들: 이미 등록됐으면 610, 시험셋 사용 횟수는 모델 하나에 한 번만 센다
+    same_export = [e for e in session.scalars(select(RegEvaluation)).all()
+                   if isinstance(e.target, dict) and e.target.get("export_job_id") == export_job_id]
+    same_ids = [e.evaluation_id for e in same_export]
+    registered = session.scalars(select(RegModel.model_version)
+                                 .where(RegModel.evaluation_id.in_(same_ids))).first()
+    if registered is not None:
+        raise TrainerError(Code.MODEL_STATE, f"{export_job_id} already registered as {registered}")
+
+    # 그 모델이 그 시험셋으로 처음 등록 판단을 받으면 통과 여부와 관계없이 시험셋 사용 횟수를 1 올린다(7.4.16).
+    # 같은 변환본을 다시 평가한 경우(베이스라인을 붙인 재평가 등)는 앞서 센 값을 그대로 쓴다(9.2)
+    if evaluation.test_set_version and evaluation.test_use_count is None:
+        counted = [e.test_use_count for e in same_export
+                   if e.test_set_version == evaluation.test_set_version and e.test_use_count is not None]
+        if counted:
+            evaluation.test_use_count = max(counted)
+        else:
+            test_set = session.get(RegTestSet, evaluation.test_set_version)
+            test_set.test_use_count += 1
+            evaluation.test_use_count = test_set.test_use_count
+        session.commit()
+    metrics = evaluation.metrics or {}
+    failures = registration_failures(evaluation.test_set_version, metrics, evaluation.baselines)
+    if failures:
+        log_event("model.register_held", "registration conditions not met", level="WARN",
+                  code=str(int(Code.REGISTER_HELD)), job_id=evaluation.evaluation_id,
+                  meta={"test_set_version": evaluation.test_set_version, "test_use_count": evaluation.test_use_count,
+                        "hold_reason": "below_target", "failures": failures})
+        raise TrainerError(Code.REGISTER_HELD, "register held: " + "; ".join(failures),
+                           {"failures": failures, "test_use_count": evaluation.test_use_count})
+
+    version = _next_version(session)
+    manifest = {
+        "model_version": version,
+        "dataset_version": _train_dataset_version(export, evaluation),
+        "evaluation_dataset_version": evaluation.dataset_version,
+        "validation_set_version": evaluation.validation_set_version,
+        "test_set_version": evaluation.test_set_version,
+        "retrieval_config_version": evaluation.retrieval_config_version,
+        "format": "pytorch-fp16",
+        "threshold": evaluation.threshold,
+        "metrics": {key: value(metrics.get(key)) for key in METRIC_KEYS},
+        "metrics_ci": {key: metrics.get(key) for key in ("roc_auc", "false_answer_rate", "tpr")},
+        "baselines": [{k: b.get(k) for k in ("evaluator", "roc_auc", "false_answer_rate", "tpr", "threshold")}
+                      for b in evaluation.baselines or []],
+        "llm_only": evaluation.llm_only,
+        "test_use_count": evaluation.test_use_count,
+        "evaluation_id": evaluation.evaluation_id,
+        "export_job_id": export_job_id,
+        "train_job_id": export.get("train_job_id"),
+        "artifact_sha256": export.get("artifact_sha256"),
+    }
+    serving = serving_custom_version(session)
+    compared_with, deployable = None, True
+    package = _build_package(export, version, manifest)
+    model = RegModel(model_version=version, dataset_version=manifest["dataset_version"],
+                     evaluation_id=evaluation.evaluation_id, artifact_uri=str(package), manifest=manifest,
+                     threshold=evaluation.threshold, status="REGISTERED", deployable=True, memo=body.memo)
+    session.add(model)
+    session.flush()
+    if serving is not None:  # 서빙 중인 모델과 같은 시험셋으로 비교(7.4.14 기준)
+        compared_with = serving
+        deployable = compare_models(session, session.get(RegModel, serving), model)["deployable"]
+    model.deployable, model.compared_with = deployable, compared_with
+    session.commit()
+    log_event("model.registered", "model version registered", job_id=evaluation.evaluation_id,
+              meta={"model_version": version, "model_format": "pytorch-fp16",
+                    "test_set_version": evaluation.test_set_version, "test_use_count": evaluation.test_use_count,
+                    "deployable": deployable, "compared_with": compared_with})
+    return ok({"model_version": version, "artifact_uri": str(package), "manifest": manifest,
+               "status": "REGISTERED", "deployable": deployable, "compared_with": compared_with})
 
 
 @router.get("/models")

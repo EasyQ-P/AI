@@ -16,4 +16,6 @@ def finalize_evaluation(session: Session, job: RegJob) -> None:
         raise ValueError(f"evaluation result missing: {job.job_id}")
     evaluation.threshold = report.pop("threshold")
     evaluation.roc_points = report.pop("roc_points")
+    evaluation.baselines = report.pop("baselines", None)
+    evaluation.llm_only = report.pop("llm_only", None)
     evaluation.metrics = report

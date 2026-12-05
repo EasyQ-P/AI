@@ -89,6 +89,7 @@ class JudgeEngine:
         self._lease_until = 0.0
         self._last_error: Optional[dict] = None
         self._loaders = 0                   # 실행 중인 적재 스레드 수. 0이 되고 모델도 없을 때만 GPU 잠금을 놓는다
+        self._checking = False              # 배포 전 점검 중(check_model). 그동안 새 keepalive 적재는 시작하지 않는다
 
     # ---- 적재 (T-13) ------------------------------------------------------------------
 
@@ -106,6 +107,8 @@ class JudgeEngine:
                 if self._loading is not None:
                     self._generation += 1       # 진행 중이던 다른 버전 교체를 취소(그 적재는 끝나면 버린다)
                     self._loading = None
+            elif self._checking:
+                pass  # 배포 전 점검이 끝난 뒤 다음 keepalive에서 올린다(모델을 셋 이상 올리지 않는다)
             elif self._loading != target:
                 self._generation += 1
                 self._loading = target
@@ -113,6 +116,39 @@ class JudgeEngine:
                 threading.Thread(target=self._load, args=(target, self._generation), daemon=True,
                                  name=f"load-{target.model_version}").start()
             return self._status_locked()
+
+    def check_model(self, target: Target) -> dict:
+        """배포 전 점검(7.4.22 · 7.4.23): 새 모델을 기존 모델과 나란히 올려 점검 질문 5건을 채점하고 내린다.
+
+        서빙 중인 모델은 그대로 둔다(교체는 서비스 keepalive가 새 서빙 설정으로 한다). 다른 쪽이 GPU를 쓰면 GpuBusy,
+        적재 · 채점이 실패하면 ValueError(사유). 동기로 돈다.
+        """
+        with self._state:
+            # 한 번에 모델 하나만 더 올린다: 다른 점검이나 keepalive 적재가 진행 중이면 609
+            if self._checking or self._loading is not None:
+                raise GpuBusy(f"inference:{'check' if self._checking else 'loading'}")
+            if not self._holds_gpu() and not self.gpu_lock.try_acquire(f"inference-check:{target.model_version}"):
+                raise GpuBusy(self.gpu_lock.holder() or "unknown")
+            self._loaders += 1
+            self._checking = True
+        scorer: Optional[Scorer] = None
+        try:
+            started = self.clock()
+            scorer = self.factory.open(Path(target.model_dir), "fp16")
+            scores = scorer.score(CHECK_ITEMS)
+            if len(scores) != len(CHECK_ITEMS) or not all(isinstance(s, float) and math.isfinite(s) for s in scores):
+                raise ValueError("check questions did not return finite scores")
+            return {"model_version": target.model_version, "checked_items": len(scores),
+                    "load_check_ms": int((self.clock() - started) * 1000)}
+        except Exception as exc:  # noqa: BLE001 — 어떤 실패든 서빙 중인 모델은 그대로 두고 사유만 돌려준다
+            raise ValueError(f"{type(exc).__name__}: {str(exc)[:200]}") from None
+        finally:
+            if scorer is not None:
+                scorer.close()
+            with self._state:
+                self._loaders -= 1
+                self._checking = False
+                self._release_gpu_if_idle()
 
     def _holds_gpu(self) -> bool:
         return self._loaded is not None or self._loaders > 0

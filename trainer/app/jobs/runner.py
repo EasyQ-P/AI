@@ -27,6 +27,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.errors import Code, TrainerError
 from app.core.gpu_lock import GpuLock, gpu_lock_path
+from app.core.trainlog import log_event
 from app.db.models import HOLD_REASONS, JOB_STAGES, RegJob
 from app.jobs.worker import FINAL_STATUSES, REPORT_FIELDS, write_json_atomic
 from modules.fault import record_fault
@@ -128,6 +129,7 @@ class JobRunner:
             if job_type in GPU_JOB_TYPES and self.gpu_lock_path is not None:
                 worker_payload["gpu_lock_path"] = str(self.gpu_lock_path)
             write_json_atomic(job_dir / "payload.json", worker_payload)
+            self._log("job.submitted", f"{job_type} job queued", job_id, request_id, meta={"type": job_type})
             try:
                 self._spawn(job_id, job_type, job_dir, handler)
             except OSError as exc:
@@ -168,12 +170,19 @@ class JobRunner:
     def _sync_one(self, session: Session, job: RegJob) -> None:
         job_dir = self.jobs_root / job.job_id
         status = self._read_status(job_dir)
+        before = (job.status, job.stage)
         if status:
             for field in REPORT_FIELDS:
                 if field in status and self._valid(field, status[field]):
                     setattr(job, field, status[field])
             if status.get("status") == "RUNNING":
                 job.status = "RUNNING"
+        if job.status == "RUNNING" and before[0] != "RUNNING":
+            self._log("job.started", f"{job.type} job running", job.job_id, job.request_id,
+                      meta={"type": job.type, "stage": job.stage})
+        elif job.stage != before[1]:
+            self._log("job.stage_changed", f"{job.type} job stage changed", job.job_id, job.request_id,
+                      meta={"type": job.type, "from": before[1], "stage": job.stage})
 
         proc = self._procs.get(job.job_id)
         if proc is not None:
@@ -209,6 +218,19 @@ class JobRunner:
             session.flush()
             job.fault_id = record_fault(code, job.type, job.job_id, error or "job failed",
                                         session=session, log_dir=self.log_dir)
+        duration = None
+        if job.created_at is not None and job.finished_at is not None:
+            duration = int((job.finished_at - job.created_at).total_seconds() * 1000)
+        failed = final == "FAILED"
+        self._log("job.finished", f"{job.type} job {final.lower()}", job.job_id, job.request_id,
+                  level="ERROR" if failed else "INFO",
+                  code=str(int(FAULT_CODES.get(job.type, Code.INTERNAL))) if failed else "OK",
+                  duration_ms=duration,
+                  meta={"type": job.type, "status": final, "stage": job.stage, "hold_reason": job.hold_reason,
+                        "fault_id": job.fault_id})
+
+    def _log(self, event: str, message: str, job_id: str, request_id: Optional[str], **kwargs: object) -> None:
+        log_event(event, message, job_id=job_id, request_id=request_id, log_dir=self.log_dir, **kwargs)
 
     # ---- 시작 · 종료 ----------------------------------------------------------------
 

@@ -91,9 +91,35 @@ def eval_row(index: int, label: str, gold_in_candidates: bool = True) -> dict:
     }
 
 
-def write_dataset(directory: Path) -> Path:
-    """양성 3 · 음성 2 · 어려운 오답 3(한 질문에 hn1~hn3), 검증 질문 5(정답 누락 1 포함)."""
+def make_test_row(qid: str, label: str, source: str, pos_at: Optional[int] = None,
+             gold_at: Optional[int] = None, gold_in: bool = True) -> dict:
+    """시험셋 행. pos_at 후보에 "[pos]"(가짜 채점기 높은 점수), gold_at 후보가 정답 근거."""
+    candidates = [{"evidence_id": f"{qid}-c{k}", "evidence_text": f"c {qid}-{k}"} for k in range(3)]
+    if pos_at is not None:
+        candidates[pos_at]["evidence_text"] = f"[pos] c {qid}-{pos_at}"
+    answerable = label == "ANSWERABLE"
+    gold = [f"{qid}-c{gold_at}"] if gold_at is not None else ([f"{qid}-elsewhere"] if answerable else [])
+    return {"eval_question_id": qid, "question_text": f"tq {qid}", "label": label, "question_source": source,
+            "candidates": candidates, "gold_evidence_ids": gold, "gold_in_candidates": answerable and gold_in}
+
+
+# 질문 평가 대상: t1 · t2(답변 가능) · t5 · t6 · t7(이관 대상). t3 · t4는 검색이 정답 근거를 놓친 답변 가능 질문
+TEST_ROWS = [
+    make_test_row("t1", "ANSWERABLE", "HUMAN", pos_at=1, gold_at=1),
+    make_test_row("t2", "ANSWERABLE", "STUDENT", pos_at=1, gold_at=2),  # 답하지만 1순위가 정답 근거가 아니다
+    make_test_row("t3", "ANSWERABLE", "HUMAN", pos_at=0, gold_in=False),  # 정답 근거 없이 답한다
+    make_test_row("t4", "ANSWERABLE", "HUMAN", gold_in=False),
+    make_test_row("t5", "INSUFFICIENT_EVIDENCE", "HUMAN"),
+    make_test_row("t6", "OPINION", "STUDENT", pos_at=0),  # 오답 즉답
+    make_test_row("t7", "INSUFFICIENT_EVIDENCE", "STUDENT"),
+]
+
+
+def write_dataset(directory: Path, with_test: bool = False) -> Path:
+    """양성 3 · 음성 2 · 어려운 오답 3(한 질문에 hn1~hn3), 검증 질문 5(정답 누락 1 포함). with_test면 시험셋 7."""
     directory.mkdir(parents=True, exist_ok=True)
+    if with_test:
+        (directory / "test.jsonl").write_text("".join(json.dumps(r) + "\n" for r in TEST_ROWS), encoding="utf-8")
     train = [
         train_row("a1", 1), train_row("a1:hn1", 0, True), train_row("a1:hn2", 0, True), train_row("a1:hn3", 0, True),
         train_row("a2", 1), train_row("a3", 1), train_row("n1", 0), train_row("n2", 0),
