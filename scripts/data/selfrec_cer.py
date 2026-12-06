@@ -205,6 +205,8 @@ def main(argv=None) -> int:
     ap.add_argument("--to-page", type=int, help="이 쪽 앞까지(이 쪽은 안 넣음)")
     ap.add_argument("--pages", action="store_true", help="쪽별 대략 STT 시각만 보이고 끝")
     ap.add_argument("--out", type=Path)
+    ap.add_argument("--said", action="append", default=[], metavar="번호=글",
+                    help="G칸 대신 쓸 값(엑셀을 안 고치고 채팅으로 받은 판정, 예: 50=-). result.json에 남김")
     a = ap.parse_args(argv)
     sys.stdout.reconfigure(encoding="utf-8")
 
@@ -223,6 +225,10 @@ def main(argv=None) -> int:
         ap.error("교안 쪽 번호가 대본에 없거나 순서가 틀림")
     lo, hi = pages[a.from_page], pages[a.to_page]
     rows = read_rows(a.diff)
+    said = dict(x.split("=", 1) for x in a.said)
+    for r in rows:
+        if str(r["no"]) in said:
+            r["said"] = said[str(r["no"])]
     ref, pages, counts, lo, hi = apply_judgments(ref, pages, rows, lo, hi)
     seg = ref[lo:hi]
     dist = edit_distance_free_ends(seg, hyp)
@@ -236,6 +242,7 @@ def main(argv=None) -> int:
         "judgments_in_segment": {"내가 다르게 말함": counts[SAID], "둘 다": counts[BOTH],
                                  "띄어쓰기·표기만": counts[SPELL], "STT 틀림": counts[STT_WRONG]},
         "normalize": "띄어쓰기 · 문장부호(\\s \\W _) 제거, 대소문자 그대로",
+        "said_override": said,
         "inputs": {p.name: sha(p) for p in (a.script, a.finals, a.diff)},
     }
     a.out.mkdir(parents=True, exist_ok=True)
