@@ -22,6 +22,10 @@ CER = 편집 거리(대체 + 삭제 + 삽입) ÷ 정답 글자 수. STT 끊김(0
 출력: `--out` 폴더에 result.json(CER · 글자 수 · 판정 개수 · 입력 sha256)과 diff.txt(다른 곳 목록, 사람 확인용).
   python scripts/data/selfrec_cer.py --pages                    # 쪽별 STT 시각만 보기
   python scripts/data/selfrec_cer.py --to-page 21 --out data/interim/selfrec-cer/v1
+서비스 본 측정(12-06 결정): 녹음을 서비스에 재생한 뒤 백-1이 내보낸 TRANSCRIPT 조각으로.
+  python scripts/data/selfrec_cer.py --chunks 자체녹음_조각.jsonl --to-page 21 \\
+      --out data/interim/selfrec-cer/service-v1
+  차이 목록 판정은 대본 쪽(【】 자리)에 반영되므로 그대로 다시 쓴다. diff.txt에서 새로 생긴 차이만 판정하면 된다.
 """
 import argparse
 import difflib
@@ -153,6 +157,21 @@ def hyp_with_times(finals: list[dict]) -> tuple[str, list[tuple[int, int, int]]]
     return "".join(text), spans
 
 
+def service_chunks(rows: list[dict], session_id: str | None = None) -> list[dict]:
+    """서비스 TRANSCRIPT 조각 내보내기(knowledge_chunks: content · start_ms · end_ms) → 확정 문장 형식.
+    서비스는 STT 확정 문장을 약 30초씩 차례로 이어 붙여 조각 하나로 저장한다(백엔드 live/audio.py
+    TranscriptWindow, 문장은 한 조각에만 들어가 겹치지 않음). 그래서 조각을 시각 순서로 이어 붙이면 인식 결과다."""
+    if any("source_type" in r for r in rows):
+        rows = [r for r in rows if r.get("source_type") == "TRANSCRIPT"]
+    if session_id:
+        rows = [r for r in rows if r.get("session_id") == session_id]
+    sessions = {r.get("session_id") for r in rows}
+    if len(sessions) > 1:
+        raise SystemExit(f"강연(session_id)이 {len(sessions)}개 섞여 있음 → --session-id로 하나만")
+    rows = sorted(rows, key=lambda r: r["start_ms"])
+    return [{"text": r.get("content", r.get("text")), "start_ms": r["start_ms"], "end_ms": r["end_ms"]} for r in rows]
+
+
 def ms_at(spans, offset: int) -> int:
     ms = spans[0][1]
     for start, s_ms, _ in spans:
@@ -200,6 +219,9 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--script", type=Path, default=SELF / "script_read_actual.txt")
     ap.add_argument("--finals", type=Path, default=SELF / "stt/finals.jsonl")
+    ap.add_argument("--chunks", type=Path,
+                    help="서비스 TRANSCRIPT 조각 내보내기(JSONL: content · start_ms · end_ms). 주면 --finals 대신 씀")
+    ap.add_argument("--session-id", help="--chunks에 강연이 여러 개 섞였을 때 고를 session_id")
     ap.add_argument("--diff", type=Path, default=DIFF_XLSX)
     ap.add_argument("--from-page", type=int, default=1)
     ap.add_argument("--to-page", type=int, help="이 쪽 앞까지(이 쪽은 안 넣음)")
@@ -211,7 +233,10 @@ def main(argv=None) -> int:
     sys.stdout.reconfigure(encoding="utf-8")
 
     ref, pages = norm_with_pages(a.script.read_text(encoding="utf-8"))
-    finals = [json.loads(line) for line in a.finals.read_text(encoding="utf-8").splitlines() if line.strip()]
+    hyp_path = a.chunks or a.finals
+    finals = [json.loads(line) for line in hyp_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    if a.chunks:
+        finals = service_chunks(finals, a.session_id)
     hyp, spans = hyp_with_times(finals)
     if a.pages:
         times = page_times(ref, pages, hyp, spans)
@@ -243,7 +268,8 @@ def main(argv=None) -> int:
                                  "띄어쓰기·표기만": counts[SPELL], "STT 틀림": counts[STT_WRONG]},
         "normalize": "띄어쓰기 · 문장부호(\\s \\W _) 제거, 대소문자 그대로",
         "said_override": said,
-        "inputs": {p.name: sha(p) for p in (a.script, a.finals, a.diff)},
+        "hyp_source": "service_chunks" if a.chunks else "finals",
+        "inputs": {p.name: sha(p) for p in (a.script, hyp_path, a.diff)},
     }
     a.out.mkdir(parents=True, exist_ok=True)
     (a.out / "result.json").write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")

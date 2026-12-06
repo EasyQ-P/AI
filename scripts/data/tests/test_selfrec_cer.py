@@ -73,3 +73,19 @@ def test_hyp_with_times_and_ms_at():
                                     {"start_ms": 900, "end_ms": 2000, "text": "다라"}])
     assert hyp == "가나다라"
     assert sc.ms_at(spans, 1) == 0 and sc.ms_at(spans, 2) == 900
+
+
+def test_service_chunks_filter_sort_and_reject_mixed_sessions():
+    rows = [{"chunk_id": "b", "session_id": "s1", "source_type": "TRANSCRIPT", "start_ms": 30000, "end_ms": 61000,
+             "content": "다라"},
+            {"chunk_id": "a", "session_id": "s1", "source_type": "TRANSCRIPT", "start_ms": 0, "end_ms": 30000,
+             "content": "가 나."},
+            {"chunk_id": "d", "session_id": "s1", "source_type": "DOCUMENT", "start_ms": None, "end_ms": None,
+             "content": "교안"}]
+    finals = sc.service_chunks(rows)
+    assert [f["text"] for f in finals] == ["가 나.", "다라"]
+    assert sc.hyp_with_times(finals)[0] == "가나다라"
+    other = dict(rows[0], session_id="s2")
+    with pytest.raises(SystemExit):
+        sc.service_chunks([*rows, other])
+    assert len(sc.service_chunks([*rows, other], session_id="s2")) == 1
