@@ -49,7 +49,7 @@ def seed_rows(lecture_id: str, docs: dict[str, tuple[str, str]]) -> list[dict]:
     if nos != list(range(1, len(nos) + 1)):
         raise ValueError(f"{lecture_id}: 발화 번호가 1부터 이어지지 않음")
     rows = []
-    for e, n in zip(ids, nos):
+    for e, n in zip(ids, nos, strict=True):
         text = docs[e][1].strip()
         if not text:
             raise ValueError(f"빈 발화: {e}")
