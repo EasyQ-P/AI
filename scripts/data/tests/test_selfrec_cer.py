@@ -31,10 +31,11 @@ def test_apply_judgments_said_spell_wrong_and_page_shift():
     ref, pages = "가나다라마바사아", {1: 0, 2: 4}
     rows = [_row(1, "가【나】", "가【너】", "STT 틀림"),
             _row(2, "【다】라", "【3】라", "띄어쓰기·표기만"),
-            _row(3, "마【바】", "마【파】", "내가 다르게 말함", "바바")]
+            _row(3, "마【바】", "마【파】", "내가 다르게 말함", "바바"),
+            _row(4, "【사】아", "【자】아", "둘 다", "차")]
     new, pages2, counts, lo, hi = sc.apply_judgments(ref, pages, rows, 0, len(ref))
-    assert new == "가나3라마바바사아"
-    assert counts == {sc.SAID: 1, sc.SPELL: 1, sc.STT_WRONG: 1}
+    assert new == "가나3라마바바차아"
+    assert counts == {sc.SAID: 1, sc.BOTH: 1, sc.SPELL: 1, sc.STT_WRONG: 1}
     assert pages2 == {1: 0, 2: 4} and (lo, hi) == (0, len(new))
 
 

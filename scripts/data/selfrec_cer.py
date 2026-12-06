@@ -9,6 +9,7 @@
   - "띄어쓰기·표기만" → 같은 말의 표기 차이(숫자 · 영어 표기 등). E칸(STT)의 【】 글로 바꿔
     오류로 세지 않는다. 설계서의 "영어 용어는 양쪽을 교안 용어 목록 표기로 맞춘다"와 같은 효과.
   - "STT 틀림" → 대본 그대로(오류로 셈).
+  - "둘 다" → 내가 다르게 말했고 STT도 틀림. 정답은 G칸(내가 다르게 말함과 같이 처리, 개수만 따로).
   구간 안 행이 하나라도 판정이 비어 있으면 계산하지 않는다.
 - 구간: `[교안 FROM]`부터 `[교안 TO]` 앞까지(동의 문구는 [교안 1] 앞이라 빠짐). 20분에 맞는 TO는
   `--pages`로 쪽마다 STT 시각을 보고 고른다(16분 이후 STT 시각은 몰아 보내기 때문에 대략값).
@@ -38,6 +39,7 @@ TARGET = 0.10
 SAID = "내가다르게말함"
 SPELL = "띄어쓰기표기만"
 STT_WRONG = "STT틀림"
+BOTH = "둘다"  # 내가 다르게 말했고 STT도 틀림 → 정답은 G칸(STT 오류는 G칸 기준으로 셈)
 _MARK = re.compile(r"\[교안 ?(\d+)\]")
 _PUNCT = re.compile(r"[\s\W_]")
 
@@ -102,16 +104,16 @@ def apply_judgments(ref: str, pages: dict[int, int], rows: list[dict], lo: int, 
         found.append((s, len(mid), r, pre, suf))
         pos, last = p, s
     inside = [f for f in found if lo <= f[0] and f[0] + f[1] <= hi]
-    empty = [f[2]["no"] for f in inside if judge_key(f[2]["judge"]) not in (SAID, SPELL, STT_WRONG)]
+    empty = [f[2]["no"] for f in inside if judge_key(f[2]["judge"]) not in (SAID, SPELL, STT_WRONG, BOTH)]
     if empty:
         raise ValueError(f"구간 안 판정이 비었거나 알 수 없는 값인 행 {len(empty)}개: {empty[:20]}")
-    counts = {SAID: 0, SPELL: 0, STT_WRONG: 0}
+    counts = {SAID: 0, BOTH: 0, SPELL: 0, STT_WRONG: 0}
     for s, n, r, pre, suf in reversed(inside):  # 뒤에서부터 바꿔야 앞 위치가 안 밀림
         k = judge_key(r["judge"])
         counts[k] += 1
-        if k == SAID:
+        if k in (SAID, BOTH):
             if r["said"] is None:
-                raise ValueError(f"{r['no']}번: 내가 다르게 말함인데 G칸이 비었음(말 안 했으면 -)")
+                raise ValueError(f"{r['no']}번: {r['judge']}인데 G칸이 비었음(말 안 했으면 -)")
             new = said_part(r["said"], pre, suf)
         elif k == SPELL:
             new = split_mark(r["stt"])[1]
@@ -231,8 +233,8 @@ def main(argv=None) -> int:
         "edit_distance": dist, "ref_chars": len(seg),
         "segment": {"from_page": a.from_page, "to_page_exclusive": a.to_page,
                     "stt_approx": [mmss(times.get(a.from_page, 0)), mmss(times.get(a.to_page, 0))]},
-        "judgments_in_segment": {"내가 다르게 말함": counts[SAID], "띄어쓰기·표기만": counts[SPELL],
-                                 "STT 틀림": counts[STT_WRONG]},
+        "judgments_in_segment": {"내가 다르게 말함": counts[SAID], "둘 다": counts[BOTH],
+                                 "띄어쓰기·표기만": counts[SPELL], "STT 틀림": counts[STT_WRONG]},
         "normalize": "띄어쓰기 · 문장부호(\\s \\W _) 제거, 대소문자 그대로",
         "inputs": {p.name: sha(p) for p in (a.script, a.finals, a.diff)},
     }
