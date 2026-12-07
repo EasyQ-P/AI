@@ -91,5 +91,69 @@ class WaitFinalTest(unittest.TestCase):
         self.assertEqual(asyncio.run(go()), (True, False))
 
 
+class ServiceDownTest(unittest.TestCase):
+    """서비스에 닿지 못할 때 traceback 없이 멈추고, 앞 결과를 지우지 않는다(12-08 리허설)."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.d = Path(self.dir.name)
+        self.test = self.d / 'test.jsonl'
+        self.test.write_text(json.dumps({'eval_question_id': 'q1', 'lecture_id': 'L1', 'question_text': '질문',
+                                         'label': 'ANSWERABLE'}, ensure_ascii=False) + '\n', encoding='utf-8')
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def args(self, origin, *extra):
+        return ['--origin', origin, '--questions', str(self.test), '--join', 'L1=CODE', '--out', str(self.d / 'o'),
+                '--gap', '0', *extra]
+
+    def test_connection_refused_is_service_error(self):
+        with self.assertRaises(rt.ServiceError):
+            rt.Guest('http://127.0.0.1:9', timeout=5).request('GET', '/x')
+
+    def test_html_error_page_is_not_json(self):
+        import http.server
+        import threading
+
+        class Html(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = b'<html>502 Bad Gateway</html>'
+                self.send_response(502)
+                self.send_header('Content-Type', 'text/html')
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *a):
+                pass
+
+        srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Html)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            origin = f'http://127.0.0.1:{srv.server_address[1]}'
+            status, payload = rt.Guest(origin, timeout=5).request('POST', '/participations', {})
+            self.assertEqual((status, payload['error']['code']), (502, 'NOT_JSON'))
+            self.assertEqual(rt.main(self.args(origin)), 1)   # 입장 실패 502 → 멈춤
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_dead_service_stops_with_summary(self):
+        self.assertEqual(rt.main(self.args('http://127.0.0.1:9')), 1)
+        self.assertTrue((self.d / 'o' / 'summary.json').exists())
+
+    def test_refuses_to_overwrite_without_resume(self):
+        out = self.d / 'o'
+        out.mkdir()
+        row = {'eval_question_id': 'q0', 'final_s': 1.0, 'outcome': 'ESCALATED'}
+        (out / 'results.jsonl').write_text(json.dumps(row) + '\n', encoding='utf-8')
+        with self.assertRaises(SystemExit):
+            rt.main(self.args('http://127.0.0.1:9'))
+        self.assertIn('q0', (out / 'results.jsonl').read_text(encoding='utf-8'))
+        self.assertEqual(rt.main(self.args('http://127.0.0.1:9', '--resume')), 1)   # --resume은 진행, 앞 줄 유지
+        self.assertIn('q0', (out / 'results.jsonl').read_text(encoding='utf-8'))
+
+
 if __name__ == '__main__':
     unittest.main()

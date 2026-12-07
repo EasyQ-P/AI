@@ -39,6 +39,10 @@ TARGETS = {'progress_max_s': 1.0, 'first_char_p50_s': 5.0, 'final_p50_s': 8.0, '
 
 
 # ------------------------------------------------------------------ REST --
+class ServiceError(RuntimeError):
+    """서비스에 닿지 못함(연결 거부 · 시간 초과 · 주소 오류). traceback 대신 한 줄로 알리고 멈춘다."""
+
+
 class Guest:
     """게스트 한 명: 입장(API-11) 쿠키 · CSRF 토큰을 들고 REST를 부른다(표준 라이브러리만)."""
 
@@ -66,6 +70,8 @@ class Guest:
                 status, raw, set_cookies = resp.status, resp.read(), resp.headers.get_all('Set-Cookie') or []
         except urllib.error.HTTPError as exc:
             status, raw, set_cookies = exc.code, exc.read(), exc.headers.get_all('Set-Cookie') or []
+        except (urllib.error.URLError, OSError) as exc:   # 연결 거부 · DNS · 시간 초과(HTTPError는 위에서)
+            raise ServiceError(f'{method} {API}{path} 연결 실패: {getattr(exc, "reason", exc)}') from None
         for line in set_cookies:   # Secure 쿠키도 직접 들고 다닌다(로컬 http 시험 대비)
             c = SimpleCookie()
             c.load(line)
@@ -74,7 +80,10 @@ class Guest:
                     self.cookies[k] = m.value
                 else:
                     self.cookies.pop(k, None)
-        payload = json.loads(raw) if raw else {}
+        try:
+            payload = json.loads(raw) if raw else {}
+        except ValueError:   # 프록시 오류 페이지(HTML 502 등)
+            payload = {'error': {'code': 'NOT_JSON'}}
         return status, payload
 
     def join(self, join_code, nickname):
@@ -203,14 +212,23 @@ async def run_lecture(origin, lecture_id, join_code, items, out, timeout, gap):
     guest = Guest(origin)
     await asyncio.to_thread(guest.join, join_code, f'perf-{lecture_id[-3:]}')
     stream = EventStream(guest)
-    await stream.open()
+    try:
+        await stream.open()
+    except Exception as exc:  # noqa: BLE001 — websockets 버전마다 예외 종류가 달라 한 줄로 알린다
+        raise ServiceError(f'WebSocket 연결 실패: {type(exc).__name__}: {exc}') from None
     print(f'{lecture_id}: 입장 · WebSocket 연결, 질문 {len(items)}', flush=True)
     try:
         for n, it in enumerate(items, 1):
             row = {'eval_question_id': it['eval_question_id'], 'lecture_id': lecture_id, 'label': it.get('label'),
                    'session_id': guest.session_id, 'submitted_at': time.time()}
             t0 = time.monotonic()
-            status, payload = await asyncio.to_thread(guest.submit, it['question_text'])
+            try:
+                status, payload = await asyncio.to_thread(guest.submit, it['question_text'])
+            except ServiceError as exc:   # 서비스가 끊김: 이 질문을 오류로 남기고 멈춘다(--resume으로 이어 감)
+                row.update(submit_http_s=time.monotonic() - t0, error=f'submit {exc}')
+                out.write(json.dumps(row, ensure_ascii=False) + '\n')
+                out.flush()
+                raise
             row['submit_http_s'] = time.monotonic() - t0
             if status != 202:
                 row.update(error=f'submit {status} {payload.get("error", {}).get("code")}')
@@ -226,14 +244,17 @@ async def run_lecture(origin, lecture_id, join_code, items, out, timeout, gap):
                 [[None, 'answer.delta.count', sum(k == 'answer.delta' for _, k, _ in stream.events.get(qid, []))]]
             if not ok:
                 row['error'] = 'timeout' if not stream.closed else f'websocket {stream.closed}'
-            st, det = await asyncio.to_thread(guest.detail, qid)
+            try:
+                st, det = await asyncio.to_thread(guest.detail, qid)
+            except ServiceError as exc:
+                st, det = None, str(exc)
             if st == 200:
                 d = det['data']
                 row.update(status=d.get('status'), escalation_reason=d.get('escalation_reason'),
                            answer=(d.get('answer') or {}).get('content'),
                            citations=(d.get('answer') or {}).get('citations') or [])
             else:
-                row.setdefault('error', f'detail {st}')
+                row.setdefault('error', f'detail {st if st is not None else det}')
             out.write(json.dumps(row, ensure_ascii=False) + '\n')
             out.flush()
             print(f'{lecture_id} {n}/{len(items)} {row.get("outcome")} final={fmt(row.get("final_s"))}'
@@ -322,6 +343,8 @@ async def main_async(a):
     items = load_items(a.questions, list(joins), a.limit)
     a.out.mkdir(parents=True, exist_ok=True)
     path = a.out / 'results.jsonl'
+    if not a.resume and path.exists() and path.stat().st_size:   # 두 번째 강연에서 --resume을 빼먹어도 안 지움
+        raise SystemExit(f'{path}에 이미 결과가 있음: 이어서 내려면 --resume, 새로 재려면 다른 --out')
     if a.resume and path.exists():   # 오류 없이 확정된 질문은 건너뛰고, 나머지 줄은 지운 뒤 다시 낸다
         kept = [json.loads(line) for line in path.open(encoding='utf-8') if line.strip()]
         kept = [r for r in kept if not r.get('error') and r.get('final_s') is not None]
@@ -329,16 +352,25 @@ async def main_async(a):
         items = {lec: [it for it in its if it['eval_question_id'] not in done] for lec, its in items.items()}
         with path.open('w', encoding='utf-8') as f:
             f.writelines(json.dumps(r, ensure_ascii=False) + '\n' for r in kept)
+    stopped = None
     with path.open('a' if a.resume else 'w', encoding='utf-8') as out:
         for lec, code in joins.items():   # 강연마다 차례로, 질문도 하나씩(설계 절차 2)
             if not items[lec]:
                 continue
-            await run_lecture(a.origin, lec, code, items[lec], out, a.timeout, a.gap)
+            try:
+                await run_lecture(a.origin, lec, code, items[lec], out, a.timeout, a.gap)
+            except RuntimeError as exc:   # 입장 실패 · 연결 실패 · WebSocket 끊김: 여기까지 쓴 줄은 남긴다
+                stopped = f'{lec}: {exc}'
+                break
     rows = [json.loads(line) for line in path.open(encoding='utf-8') if line.strip()]
     summary = summarize(rows)
     (a.out / 'summary.json').write_text(json.dumps(summary, ensure_ascii=False, indent=1), encoding='utf-8')
     print(json.dumps({k: summary[k] for k in ('questions', 'finalized', 'errors', 'outcomes', 'pass')},
                      ensure_ascii=False))
+    if stopped:
+        print(f'멈춤 — {stopped}\n고친 뒤 같은 명령에 --resume을 붙여 다시 실행(확정된 질문은 건너뜀)', file=sys.stderr)
+        return 1
+    return 0
 
 
 def main(argv=None):
@@ -351,7 +383,7 @@ def main(argv=None):
     ap.add_argument('--gap', type=float, default=1.0, help='질문 사이 쉬는 초(이전 답변이 끝난 뒤)')
     ap.add_argument('--limit', type=int, help='강의마다 앞에서 n개만(시범)')
     ap.add_argument('--resume', action='store_true', help='results.jsonl에 이어 쓰기')
-    asyncio.run(main_async(ap.parse_args(argv)))
+    return asyncio.run(main_async(ap.parse_args(argv)))
 
 
 if __name__ == '__main__':
