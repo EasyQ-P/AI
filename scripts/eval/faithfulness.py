@@ -221,8 +221,11 @@ def load_corpus(transcript_dir, slides, self_transcript=None, self_slides=None):
     """발화 · 교안 조각 파일 → Corpus. 자체 녹음은 파일이 따로라 강의 ID를 붙여 합친다."""
     transcripts = [r for p in sorted(transcript_dir.glob('*.jsonl')) for r in read_jsonl(p)]
     slide_rows = read_jsonl(slides)
-    if self_transcript:
-        transcripts += [{**r, 'lecture_id': SELF_LECTURE} for r in read_jsonl(self_transcript)]
+    if self_transcript:     # PC stt/chunks.jsonl(text) 또는 백-1 내보내기(knowledge_chunks: content · source_type)
+        rows = read_jsonl(self_transcript)
+        if any('source_type' in r for r in rows):
+            rows = [r for r in rows if r.get('source_type') == 'TRANSCRIPT']
+        transcripts += [{**r, 'text': r.get('text', r.get('content')), 'lecture_id': SELF_LECTURE} for r in rows]
     if self_slides:         # es 파일에는 6.172 조각도 있어 자체 녹음 행만 (6.172는 --slides와 겹친다)
         slide_rows = [r for r in slide_rows if r['lecture_id'] != SELF_LECTURE]
         slide_rows += [r for r in read_jsonl(self_slides) if r['lecture_id'] == SELF_LECTURE]

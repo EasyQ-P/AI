@@ -147,6 +147,15 @@ class PipelineTest(unittest.TestCase):
             doc = corpus.resolve(f.SELF_LECTURE, cite('DOCUMENT', '녹음 교안', page_no=1))
             self.assertEqual(doc['text'], '녹음 교안')
             self.assertNotIn('unmatched', corpus.resolve(LEC, cite('DOCUMENT', LONG[:500], page_no=1)))
+            # 백-1 내보내기 형식(knowledge_chunks: content, 교안 행 섞임)도 그대로 받는다
+            svc = put('svc.txt', [{'chunk_id': 'c1', 'source_type': 'TRANSCRIPT', 'start_ms': 5000, 'end_ms': 35000,
+                                     'content': '서비스 발화'},
+                                    {'chunk_id': 'c2', 'source_type': 'DOCUMENT', 'start_ms': None, 'page_no': 1,
+                                     'content': '교안 행'}])
+            corpus = f.load_corpus(d, ko, svc, es)
+            got = corpus.resolve(f.SELF_LECTURE, cite(excerpt='서비스', start_ms=5000))
+            self.assertEqual(got['text'], '서비스 발화')
+            self.assertEqual(len(corpus.transcript[f.SELF_LECTURE]), 1)
 
 
 class HaikuTest(unittest.TestCase):
