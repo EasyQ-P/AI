@@ -1,4 +1,5 @@
 """faithfulness.py 단위 시험 (가짜 LLM, API 호출 없음): python -m pytest scripts/eval/tests"""
+import importlib.util
 import json
 import sys
 import tempfile
@@ -182,6 +183,90 @@ class HaikuTest(unittest.TestCase):
         outcome[0] = sdk.AuthenticationError()
         with self.assertRaises(sdk.AuthenticationError):
             llm('s', 'p', f.CLAIMS_SCHEMA)
+
+
+class FakeMetric:
+    """ragas Faithfulness 대신: 같은 이름의 프롬프트 속성과 내부 함수 두 개(비동기)."""
+
+    def __init__(self, claims, fail=None):
+        self.claims, self.fail, self.calls = claims, fail, []
+        self.statement_generator_prompt = types.SimpleNamespace(instruction='S.')
+        self.nli_statement_prompt = types.SimpleNamespace(instruction='N.')
+
+    async def _create_statements(self, question, answer):
+        self.calls.append('statements')
+        if self.fail:
+            raise self.fail
+        return [f' {c} ' for c in self.claims] + ['  ']
+
+    async def _create_verdicts(self, statements, context):
+        self.calls.append('verdicts')
+        v = [types.SimpleNamespace(statement=s, reason='r', verdict=int(s in context)) for s in statements]
+        return types.SimpleNamespace(statements=v[:-1] if '짧게' in context else v)
+
+
+class RagasJudgeTest(unittest.TestCase):
+    corpus = f.Corpus(TRANSCRIPT, SLIDES)
+
+    def test_scores_like_direct_engine(self):
+        metric = FakeMetric(['가운데', '앞 발화', '없는 말', '뒤 발화'])
+        judge = f.RagasJudge(metric=metric)
+        self.assertIn('Korean', metric.statement_generator_prompt.instruction)
+        self.assertIn('한 단계', metric.nli_statement_prompt.instruction)     # 사람 검증과 같은 기준
+        row = f.score_answer(judge, item(), self.corpus)
+        self.assertEqual((row['score'], row['score_context']), (0.25, 0.75))
+        self.assertEqual(metric.calls, ['statements', 'verdicts', 'verdicts'])
+        self.assertEqual(judge.usage()['api_calls'], 0)
+        self.assertEqual(judge.engine, 'ragas')
+
+    def test_count_mismatch_and_errors_become_runtime_errors(self):
+        judge = f.RagasJudge(metric=FakeMetric(['가']))
+        with self.assertRaises(RuntimeError):
+            judge.verify('짧게', ['가', '나'])
+        judge = f.RagasJudge(metric=FakeMetric([], fail=ValueError('json')))
+        with self.assertRaises(RuntimeError):
+            judge.decompose('q', 'a')
+
+
+@unittest.skipUnless(importlib.util.find_spec('ragas') and importlib.util.find_spec('anthropic'),
+                     'ragas · anthropic 설치된 환경에서만(채점 PC)')
+class RealRagasMockServerTest(unittest.TestCase):
+    """실제 ragas 0.4.4 + anthropic SDK, 가짜 서버(API 호출 없음): 요청 형식 · 토큰 집계 · 판정 연결."""
+
+    def test_through_ragas(self):
+        import anthropic
+        try:
+            import httpx2 as httpx
+        except ImportError:
+            import httpx
+        sent = []
+
+        def fake(request):
+            body = json.loads(request.content)
+            sent.append(body)
+            prompt = json.dumps(body, ensure_ascii=False)
+            if 'verdict' in prompt:
+                out = {'statements': [{'statement': '캐시 라인은 64바이트다', 'reason': '근거에 있음', 'verdict': 1},
+                                      {'statement': '추가 메모리가 필요 없다', 'reason': '근거에 없음', 'verdict': 0}]}
+            else:
+                out = {'statements': ['캐시 라인은 64바이트다', '추가 메모리가 필요 없다']}
+            return httpx.Response(200, json={
+                'id': 'msg_x', 'type': 'message', 'role': 'assistant', 'model': body['model'],
+                'stop_reason': 'end_turn', 'content': [{'type': 'text', 'text': json.dumps(out, ensure_ascii=False)}],
+                'usage': {'input_tokens': 7, 'output_tokens': 3}})
+
+        client = anthropic.AsyncAnthropic(api_key='test', max_retries=0,
+                                          http_client=httpx.AsyncClient(transport=httpx.MockTransport(fake)))
+        judge = f.RagasJudge(client=client)
+        claims = judge.decompose('캐시 라인?', '캐시 라인은 64바이트입니다. [1]')
+        verdicts = judge.verify('캐시 라인은 64바이트입니다.', claims)
+        self.assertEqual([v['supported'] for v in verdicts], [True, False])
+        self.assertEqual(judge.usage()['api_calls'], 2)
+        self.assertEqual((judge.input_tokens, judge.output_tokens), (14, 6))
+        self.assertEqual(sent[0]['model'], f.MODEL)
+        self.assertEqual(sent[0]['max_tokens'], 16000)
+        self.assertFalse({'temperature', 'top_p', 'top_k'} & set(sent[0]))
+        self.assertIn('한 단계', json.dumps(sent[1], ensure_ascii=False))
 
 
 if __name__ == '__main__':
