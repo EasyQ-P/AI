@@ -262,7 +262,7 @@
 - **정한 것:**
   1. source 하나 = 파일 URL 하나(PDF · 글 · HTML 등)를 그대로 받는다. 강좌 페이지를 따라가며 모으지 않는다.
   2. 허용 라이선스는 `CC BY-NC-SA 4.0` · `CC BY-SA 4.0` · `CC BY 4.0` · `MIT`(대소문자 · 공백 무시). 그 밖은 "불분명"으로 뺀다.
-  3. `https`만 받고 `aihub.or.kr`은 뺀다(3.1.3). 옮겨 간 주소(redirect)에도 같은 규칙.
+  3. `https`만 받고 `aihub.or.kr`은 뺀다(3.1.3). 옮겨 간 주소(redirect)에도 같은 규칙. 주소에 계정 · 비밀번호가 든 것, 빈 파일, 중간에 끊긴 파일도 뺀다.
   4. 파일 하나 최대 50 MB, 접속 시간 제한 30초.
   5. 내부 함수 `modules/collect`의 `collect_sources(sources, out_dir)`(7.4.29 표에 없음).
 - **저장:** `{DATA_ROOT}/raw/collect-NNNN/`에 파일 + `manifest.json`(name · url · license · file · sha256 · bytes · content_type · fetched_at). 설계의 `/data/easyq/raw/`는 4번대로 `DATA_ROOT` 아래.
