@@ -42,12 +42,14 @@ FAULT_CODES = {"collect": Code.COLLECTION_FAILED, "train": Code.TRAIN_FAILED,
                "eval": Code.EVAL_FAILED, "export": Code.EXPORT_FAILED}
 # 작업 종류 → 핸들러("모듈:함수"). 학습 · 변환 · 평가 · 수집 모듈을 만들면 여기에 넣는다.
 DEFAULT_HANDLERS: dict = {
+    "collect": "modules.collect.job:run_collect_job",
     "train": "modules.train.job:run_train_job",
     "export": "modules.export.job:run_export_job",
     "eval": "modules.evaluate.job:run_eval_job",
 }
 # 작업이 SUCCEEDED로 끝나면 API 프로세스에서 결과를 다른 레지스트리 표로 옮긴다(작업 프로세스는 DB에 쓰지 않는다)
-DEFAULT_FINALIZERS: dict = {"eval": "app.jobs.finalize:finalize_evaluation"}
+DEFAULT_FINALIZERS: dict = {"collect": "app.jobs.finalize:finalize_collection",
+                            "eval": "app.jobs.finalize:finalize_evaluation"}
 TRAINER_DIR = Path(__file__).resolve().parents[2]
 
 
