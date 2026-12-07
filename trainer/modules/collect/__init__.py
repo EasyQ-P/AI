@@ -18,7 +18,7 @@ from urllib.parse import urlsplit
 
 ALLOWED_LICENSES = ("CC BY-NC-SA 4.0", "CC BY-SA 4.0", "CC BY 4.0", "MIT")
 BLOCKED_DOMAINS = ("aihub.or.kr",)  # 반출 금지 · 로그인 필요(3.1.3)
-MAX_BYTES = 50 * 1024 * 1024
+MAX_BYTES = 200 * 1024 * 1024  # OCW 강좌 묶음 zip(약 100 MB)까지
 TIMEOUT_SECONDS = 30.0
 CHUNK_BYTES = 64 * 1024
 MANIFEST = "manifest.json"
@@ -105,7 +105,7 @@ def _download(url: str, opener: Callable, max_bytes: int) -> tuple:
         raise SourceExcluded("connection failed: incomplete download")
     if not body:
         raise SourceExcluded("empty file")
-    return bytes(body), content_type
+    return body, content_type  # 큰 파일을 한 번 더 복사하지 않는다
 
 
 def _extension(url: str, content_type: str) -> str:
