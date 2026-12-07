@@ -16,7 +16,7 @@
 
 실행 예(레포 루트):
   python scripts/eval/response_time.py --origin https://easyq.example --questions test.jsonl \
-      --join 6.172_F18_L02=ABC123 --join 6.172_F18_L06=DEF456 --out var/perf/rt-1
+      --join 6.172_F18_L02=ABC123 --out data/interim/eval-9.1/run1   (다음 강연은 --join만 바꾸고 --resume)
 
 필요: Python 3.12 · websockets(uvicorn[standard]에 들어 있음). 질문 내용 · 답변은 로그(stdout)에 찍지 않는다.
 """
