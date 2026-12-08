@@ -80,7 +80,8 @@ def test_blocked_url_is_excluded(tmp_path, url):
 
 @pytest.mark.parametrize("error, reason", [
     (urllib.error.URLError("no route"), "connection failed: URLError"),
-    (urllib.error.HTTPError(URL, 404, "nope", {}, None), "connection failed: HTTP 404"),
+    # fp가 None이면 3.9에서는 속성을 읽을 때 KeyError가 나서 시험 수집이 실패한다
+    (urllib.error.HTTPError(URL, 404, "nope", {}, io.BytesIO()), "connection failed: HTTP 404"),
     (TimeoutError(), "connection failed: TimeoutError"),
 ])
 def test_connection_failure_is_excluded_and_others_continue(tmp_path, error, reason):
