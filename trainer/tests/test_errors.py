@@ -73,12 +73,6 @@ def test_unknown_route_is_common_format():
     assert r.json()["result_code"] == 613
 
 
-def test_stub_api_answers_600():
-    r = TestClient(app).post("/api/v1/datasets/ds-v1/reviewed-labels", headers=KEY)
-    assert r.status_code == 500
-    assert r.json()["result_code"] == 600
-
-
 @pytest.mark.parametrize("key", ["", "change-me"])
 def test_prod_rejects_missing_or_placeholder_key(key):
     with pytest.raises(RuntimeError):

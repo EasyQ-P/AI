@@ -5,17 +5,18 @@ import json
 import re
 import shutil
 import tempfile
+import uuid
 from collections import Counter
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
-from app.db.models import RegDataset, RegEvalSlideChunk, RegTestSet
+from app.db.models import RegDataset, RegEvalSlideChunk, RegMergeRequest, RegTestSet
 
 TRAIN_FILE = "train.jsonl"
 VALIDATION_FILE = "validation.jsonl"
@@ -267,7 +268,11 @@ def _validate_train_row(row: Any, line: int, report: ValidationReport) -> bool:
     if missing:
         _add_error(report, file_name, line, f"missing required fields: {', '.join(missing)}")
         return False
-    nullable = PUBLIC_NULLABLE_FIELDS if row.get("source") in PUBLIC_TRAIN_SOURCES else ()
+    nullable: Sequence[str] = ()
+    if row.get("source") in PUBLIC_TRAIN_SOURCES:
+        nullable = PUBLIC_NULLABLE_FIELDS
+    elif row.get("source") == "FEEDBACK":  # 병합한 피드백 행(design-changes 21번)
+        nullable = FEEDBACK_NULLABLE_FIELDS
     _validate_common_fields(row, file_name, line, report, nullable)
     for name in ("pair_id", "evidence_text", "evidence_id"):
         if not _is_string(row.get(name)):
@@ -660,14 +665,22 @@ def register_validated_dataset(
     script_version: str,
     retrieval_config_version: str,
     change_note: str,
+    *,
+    dataset_version: Optional[str] = None,
+    parent_version: Optional[str] = None,
+    on_create: Optional[Callable[[Session], None]] = None,
 ) -> RegistrationResult:
-    """검증된 파일을 임시 폴더와 DB에 등록한 뒤 최종 폴더로 원자적으로 옮긴다."""
+    """검증된 파일을 임시 폴더와 DB에 등록한 뒤 최종 폴더로 원자적으로 옮긴다.
+
+    병합(7.4.5)은 새 버전 번호 · 기준 버전을 정해서 넘기고, on_create로 같은 트랜잭션에 병합 요청 행을 더한다.
+    """
     source_dir = source_dir.resolve()
     data_root = get_settings().data_root.resolve()
     datasets_root = (data_root / "datasets").resolve()
     datasets_root.mkdir(parents=True, exist_ok=True)
     existing_datasets = session.scalars(select(RegDataset).order_by(RegDataset.created_at.desc())).all()
-    dataset_version = _next_version((row.dataset_version for row in existing_datasets), "ds-v")
+    if dataset_version is None:
+        dataset_version = _next_version((row.dataset_version for row in existing_datasets), "ds-v")
     validation_version = _reused_file_version(
         session,
         VALIDATION_FILE,
@@ -697,7 +710,8 @@ def register_validated_dataset(
 
     prior_eval_versions = set(session.scalars(select(RegEvalSlideChunk.eval_slide_version).distinct()))
     new_test_version = test_version is not None and session.get(RegTestSet, test_version) is None
-    parent_version = existing_datasets[0].dataset_version if existing_datasets else None
+    if parent_version is None:
+        parent_version = existing_datasets[0].dataset_version if existing_datasets else None
     final_dir = datasets_root / dataset_version
     temp_dir = Path(tempfile.mkdtemp(prefix=f".{dataset_version}-", dir=str(datasets_root)))
     committed = False
@@ -727,6 +741,9 @@ def register_validated_dataset(
                 change_note=change_note,
             )
         )
+        if on_create is not None:
+            session.flush()
+            on_create(session)
         session.commit()
         committed = True
         temp_dir.rename(final_dir)
@@ -734,6 +751,8 @@ def register_validated_dataset(
         session.rollback()
         if committed:
             try:
+                # on_create가 남긴 병합 요청이 새 버전을 가리키므로 먼저 지운다(FK)
+                session.execute(delete(RegMergeRequest).where(RegMergeRequest.result_version == dataset_version))
                 session.execute(delete(RegDataset).where(RegDataset.dataset_version == dataset_version))
                 if new_eval_version:
                     session.execute(
@@ -764,11 +783,238 @@ def register_validated_dataset(
     )
 
 
+# ---- 7.4.5 검수 라벨 병합 (T-03, 6.4.3, design-changes 21번) ------------------------------------
+
+MASK = "[MASK]"
+# 전화번호 · 이메일 · 학번 형태 숫자열(연도로 시작하는 8~10자리). 백엔드 1차 마스킹과 같은 종류(6.4.3 1번)
+PII_PATTERNS = (
+    re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+"),
+    re.compile(r"(?<!\d)0\d{1,2}[-. ]?\d{3,4}[-. ]?\d{4}(?!\d)"),
+    re.compile(r"(?<!\d)(?:19|20)\d{6,8}(?!\d)"),
+)
+MERGE_ITEM_FIELDS = ("question_text", "evidence_id", "evidence_type", "evidence_text", "page_no", "start_ms",
+                     "end_ms", "course_id", "label", "event_type")
+FEEDBACK_NULLABLE_FIELDS = ("lecture_id", "question_type")
+GEN_METHOD_BY_LABEL = {"ANSWERABLE": "ANSWERABLE", "INSUFFICIENT_EVIDENCE": "OUT_OF_SCOPE", "OPINION": "OPINION"}
+_HANGUL = re.compile(r"[가-힣]")
+_LATIN_WORD = re.compile(r"[A-Za-z]{2,}")
+
+
+@dataclass
+class MergeResult:
+    dataset_version: str
+    added: int = 0
+    excluded_overlap: int = 0
+    masked: int = 0
+    skipped: int = 0
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"dataset_version": self.dataset_version, "added": self.added,
+                "excluded_overlap": self.excluded_overlap, "masked": self.masked, "skipped": self.skipped}
+
+
+class MergeItemError(ValueError):
+    """병합 항목 형식 오류(601). index는 items 안의 위치."""
+
+    def __init__(self, index: int, reason: str):
+        super().__init__(f"items[{index}]: {reason}")
+        self.index = index
+        self.reason = reason
+
+
 def mask_pii(text: str) -> tuple[str, int]:
-    """질문 · 근거 문자열의 개인정보를 가린다(T-03, 아직 구현 전)."""
-    raise NotImplementedError
+    """질문 · 근거 문자열의 개인정보를 [MASK]로 가린다. (가린 문자열, 가린 개수)."""
+    count = 0
+    for pattern in PII_PATTERNS:
+        text, n = pattern.subn(MASK, text)
+        count += n
+    return text, count
 
 
-def merge_labels(base_version: str, items: list[dict], request_id: str) -> str:
-    """검수 라벨을 학습셋에만 추가한다(T-03, 아직 구현 전)."""
-    raise NotImplementedError
+def _check_merge_item(index: int, item: Any) -> None:
+    if not isinstance(item, dict):
+        raise MergeItemError(index, "item must be an object")
+    missing = _missing_fields(item, MERGE_ITEM_FIELDS)
+    if missing:
+        raise MergeItemError(index, f"missing required fields: {', '.join(missing)}")
+    for name in ("question_text", "evidence_id", "evidence_text", "course_id", "event_type"):
+        if not _is_string(item.get(name)):
+            raise MergeItemError(index, f"{name} must be a non-empty string")
+    if item.get("evidence_type") not in EVIDENCE_TYPES:
+        raise MergeItemError(index, "evidence_type is invalid")
+    if item.get("label") not in LABELS:
+        raise MergeItemError(index, "label is invalid")
+    for name in ("page_no", "start_ms", "end_ms"):
+        if not _is_optional_int(item.get(name)):
+            raise MergeItemError(index, f"{name} must be an integer or null")
+
+
+class _OverlapIndex:
+    """평가용 텍스트의 5단어 묶음을 한 번만 모아 둔다. 비율 계산은 retrieval.overlap.overlap_ratio와 같다."""
+
+    def __init__(self, texts: Iterable[str]):
+        from retrieval.overlap import ngrams, normalize
+
+        self._ngrams, self._normalize = ngrams, normalize
+        self.grams: set = set()
+        self.whole: set = set()
+        for text in texts:
+            self.grams |= ngrams(text)
+            self.whole.add(normalize(text))
+
+    def ratio(self, target: str) -> float:
+        grams = self._ngrams(target)
+        if not grams:
+            norm = self._normalize(target)
+            return 1.0 if norm and norm in self.whole else 0.0
+        return len(grams & self.grams) / len(grams)
+
+
+def _eval_references(session: Session, base: RegDataset) -> tuple[list[str], list[str]]:
+    """(평가용 근거 텍스트: 교안 조각 + 검증 · 시험셋 후보, 검증 · 시험셋 질문)."""
+    evidence = list(session.scalars(
+        select(RegEvalSlideChunk.text).where(RegEvalSlideChunk.eval_slide_version == base.eval_slide_version)))
+    questions: list[str] = []
+    for file_name in (VALIDATION_FILE, TEST_FILE):
+        path = Path(base.storage_uri) / file_name
+        if not path.is_file():
+            continue
+        with path.open("r", encoding="utf-8") as source:
+            for line in source:
+                if not line.strip():
+                    continue
+                row = json.loads(line)
+                questions.append(row.get("question_text") or "")
+                evidence.extend(c.get("evidence_text") or "" for c in row.get("candidates") or [])
+    return evidence, questions
+
+
+def _lang(text: str) -> str:
+    return "ko" if _HANGUL.search(text) else "en"
+
+
+def _feedback_row(item: dict, course_id: str, dataset_version: str) -> dict[str, Any]:
+    label = item["label"]
+    return {
+        "pair_id": f"fb-{uuid.uuid4().hex}",
+        "course_id": course_id,
+        "lecture_id": None,
+        "question_text": item["question_text"],
+        "evidence_text": item["evidence_text"],
+        "evidence_type": item["evidence_type"],
+        "evidence_id": f"fb-{uuid.uuid4().hex}",
+        "page_no": item.get("page_no"),
+        "start_ms": item.get("start_ms"),
+        "end_ms": item.get("end_ms"),
+        "label": label,
+        "target": 1 if label == "ANSWERABLE" else 0,
+        "label_source": "HUMAN",
+        "label_reviewer1": label,
+        "label_reviewer2": label,
+        "source": "FEEDBACK",
+        "question_source": "FEEDBACK",
+        "gen_method": GEN_METHOD_BY_LABEL[label],
+        "is_hard_negative": False,
+        "contains_aihub": False,
+        "split": "TRAIN",
+        "dataset_version": dataset_version,
+        "question_lang": _lang(item["question_text"]),
+        "evidence_lang": _lang(item["evidence_text"]),
+        "question_type": None,
+        "has_english_term": bool(_LATIN_WORD.search(item["question_text"])),
+    }
+
+
+def merge_labels(base_version: str, items: list[dict], request_id: str, *, session: Session,
+                 description: Optional[str] = None) -> MergeResult:
+    """검수 라벨을 기준 버전의 학습셋에만 더해 새 버전을 만든다(6.4.3). 같은 request_id면 앞선 결과.
+
+    ① 2차 마스킹: 새로 가린 것이 있으면 그 행을 뺀다(masked) ② 평가용 강의 겹침 제외(excluded_overlap)
+    ③ 중복 · 라벨 충돌(skipped) ④ evidence_id · course_id를 학습 전용 ID로(대응표 미보관).
+    더할 행이 없으면 새 버전을 만들지 않고 기준 버전을 돌려준다. 항목 형식 오류는 MergeItemError(601).
+    """
+    previous = session.get(RegMergeRequest, request_id)
+    if previous is not None:
+        return MergeResult(previous.result_version or previous.base_version, previous.added,
+                           previous.excluded_overlap, previous.masked, previous.skipped)
+    base = session.get(RegDataset, base_version)
+    if base is None:
+        raise LookupError(base_version)
+    for index, item in enumerate(items):
+        _check_merge_item(index, item)
+
+    result = MergeResult(base_version)
+    evidence_refs, question_refs = _eval_references(session, base)
+    evidence_index, question_index = _OverlapIndex(evidence_refs), _OverlapIndex(question_refs)
+    threshold = MATCH_CRITERIA["chunk_match_ratio"]
+    kept: list[dict] = []
+    for item in items:
+        if mask_pii(item["question_text"])[1] or mask_pii(item["evidence_text"])[1]:
+            result.masked += 1
+        elif (evidence_index.ratio(item["evidence_text"]) >= threshold
+              or question_index.ratio(item["question_text"]) >= threshold):
+            result.excluded_overlap += 1
+        else:
+            kept.append(item)
+
+    from retrieval.overlap import normalize
+
+    # 기준 학습셋에 이미 있는 질문 · 근거 쌍(앞선 병합 포함)은 라벨이 같든 다르든 더하지 않는다
+    existing: set[tuple[str, str]] = set()
+    with (Path(base.storage_uri).resolve() / TRAIN_FILE).open(encoding="utf-8") as train_file:
+        for line in train_file:
+            if line.strip():
+                row = json.loads(line)
+                existing.add((normalize(row["question_text"]), normalize(row["evidence_text"])))
+    groups: dict[tuple[str, str], list[dict]] = {}
+    for item in kept:
+        groups.setdefault((normalize(item["question_text"]), normalize(item["evidence_text"])), []).append(item)
+    unique = []
+    for key, group in groups.items():
+        if key in existing:
+            result.skipped += len(group)
+        elif len({item["label"] for item in group}) == 1:
+            unique.append(group[0])
+            result.skipped += len(group) - 1
+        else:
+            result.skipped += len(group)
+
+    datasets_root = (get_settings().data_root / "datasets").resolve()
+    if unique:
+        versions = session.scalars(select(RegDataset.dataset_version)).all()
+        new_version = _next_version(versions, "ds-v")
+        course_ids: dict[str, str] = {}
+        rows = [_feedback_row(item, course_ids.setdefault(item["course_id"], f"fb-{uuid.uuid4().hex[:12]}"),
+                              new_version) for item in unique]
+        datasets_root.mkdir(parents=True, exist_ok=True)
+        work_dir = Path(tempfile.mkdtemp(prefix=f".merge-{new_version}-", dir=str(datasets_root)))
+        try:
+            _copy_dataset_files(Path(base.storage_uri).resolve(), work_dir)
+            with (work_dir / TRAIN_FILE).open("a", encoding="utf-8") as train_file:
+                for row in rows:
+                    train_file.write(json.dumps(row, ensure_ascii=False) + "\n")
+            report = validate_dataset(work_dir)
+            if report.errors:
+                raise RuntimeError(f"merged dataset is invalid: {report.errors[0].as_dict()}")
+            result.dataset_version = new_version
+            result.added = len(rows)
+
+            def add_request(row_session: Session) -> None:
+                row_session.add(RegMergeRequest(request_id=request_id, base_version=base_version,
+                                                result_version=new_version, added=result.added,
+                                                excluded_overlap=result.excluded_overlap, masked=result.masked,
+                                                skipped=result.skipped))
+
+            register_validated_dataset(session, work_dir, report, base.script_version,
+                                       base.retrieval_config_version,
+                                       description or f"reviewed labels merged ({request_id})",
+                                       dataset_version=new_version, parent_version=base_version,
+                                       on_create=add_request)
+        finally:
+            shutil.rmtree(work_dir, ignore_errors=True)
+    else:
+        session.add(RegMergeRequest(request_id=request_id, base_version=base_version, result_version=None,
+                                    added=0, excluded_overlap=result.excluded_overlap, masked=result.masked,
+                                    skipped=result.skipped))
+        session.commit()
+    return result
