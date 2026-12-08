@@ -1,7 +1,8 @@
 """7.4.2~7.4.5 데이터셋 (T-01~T-03)."""
 
+import threading
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any, Optional
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
@@ -9,11 +10,18 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
-from app.core.errors import Code, TrainerError, not_implemented, ok
+from app.core.errors import Code, TrainerError, ok
 from app.core.timefmt import to_kst_iso
+from app.core.trainlog import log_event
 from app.db import get_session
-from app.db.models import RegDataset, RegTestSet
-from modules.dataset import DATASET_FILES, register_validated_dataset, validate_dataset
+from app.db.models import RegDataset, RegMergeRequest, RegTestSet
+from modules.dataset import (
+    DATASET_FILES,
+    MergeItemError,
+    merge_labels,
+    register_validated_dataset,
+    validate_dataset,
+)
 from modules.fault import record_fault
 
 router = APIRouter(tags=["datasets"])
@@ -157,7 +165,46 @@ def get_dataset(dataset_version: str, session: Annotated[Session, Depends(get_se
     })
 
 
+class MergeLabelsRequest(BaseModel):
+    request_id: str = Field(min_length=1, max_length=64)
+    # 항목 형식은 병합 모듈이 검사한다(601, 몇 번째 항목인지 함께)
+    items: list[dict[str, Any]] = Field(max_length=10000)
+    description: Optional[str] = Field(default=None, max_length=1000)
+
+
 @router.post("/datasets/{dataset_version}/reviewed-labels")
-async def merge_reviewed_labels(dataset_version: str) -> dict:
-    """7.4.5 검수 라벨 병합 (T-03)"""
-    raise not_implemented("7.4.5")
+def merge_reviewed_labels(
+    dataset_version: str, body: MergeLabelsRequest, session: Annotated[Session, Depends(get_session)]
+) -> dict:
+    """7.4.5 검수 라벨 병합 (T-03). 기준 버전의 학습셋에만 더한 새 버전(design-changes 21번)."""
+    # 같은 요청의 재시도가 겹쳐도 같은 ds-vN을 두 번 고르지 않게 병합은 한 번에 하나(API 프로세스 하나)
+    with _merge_lock:
+        return _merge_reviewed_labels(dataset_version, body, session)
+
+
+_merge_lock = threading.Lock()
+
+
+def _merge_reviewed_labels(dataset_version: str, body: MergeLabelsRequest, session: Session) -> dict:
+    previous = session.get(RegMergeRequest, body.request_id)
+    if previous is not None and previous.base_version != dataset_version:
+        raise TrainerError(Code.PARAM_OUT_OF_RANGE,
+                           f"request_id {body.request_id} was used for {previous.base_version}")
+    if previous is None:
+        base = session.get(RegDataset, dataset_version)
+        if base is None:
+            raise TrainerError(Code.NOT_FOUND, f"dataset not found: {dataset_version}")
+        if base.status != "READY":
+            raise TrainerError(Code.PARAM_OUT_OF_RANGE, f"dataset is {base.status}: {dataset_version}")
+    try:
+        result = merge_labels(dataset_version, body.items, body.request_id, session=session,
+                              description=body.description)
+    except MergeItemError as exc:
+        error = {"file": "items", "line": exc.index, "reason": exc.reason}
+        record_fault(int(Code.DATASET_INVALID), "dataset", None, f"merge rejected: items[{exc.index}] ({exc.reason})",
+                     session=session)
+        raise TrainerError(Code.DATASET_INVALID, "reviewed labels are invalid", {"errors": [error]}) from None
+    if previous is None:
+        log_event("dataset.merged", "reviewed labels merged",
+                  meta={"base_version": dataset_version, "items": len(body.items), **result.as_dict()})
+    return ok(result.as_dict())
