@@ -253,9 +253,12 @@ A-3 검수(엄윤종) → 엄윤종 최종 데이터셋 ┐
     - 7.4.16 등록(조건 · 시험셋 사용 횟수 · 패키지 · manifest) · 7.4.14 비교 · 7.4.22 전환(8001 적재 점검) · 7.4.23 롤백
     - [x] 코드(12/5): 639a2f6 시험셋 평가 · 리포트 파일 · 실행 로그 / 3ce40e6 베이스라인 · `scripts/eval/baseline_scores.py` / 5d6064a 등록 · 비교 · 전환 · 롤백 · `/internal/check`. pytest 372 통과
     - [x] Codex 검토(12/5) 반영: 등록에 max_fpr = 0.04 확인, 같은 변환본 재평가는 시험셋 사용 횟수 한 번 · 등록 한 번, ③ 재사용은 프롬프트 버전 · 모델 ID 일치 때만, 배포 점검은 keepalive 적재 · 다른 점검과 겹치면 609, 질문 번호 중복 검사, 전환 · 롤백 직렬화. 남긴 것(고려): 후보 0개 이관 대상은 평가에서 빠짐(검증셋과 같은 규칙, ds-v2는 해당 없음 추정)
-    - [ ] dev PR(승인 뒤)
-    - [ ] 학과 서버: 코드 반영 · 8000 · 8001 재시작 → export-0001을 ds-v2로 평가(②는 GPU, ①③은 점수 파일 올린 뒤 재평가 또는 첫 평가에 같이) → 등록 → 전환
-    - [ ] ①③ 점수: ds-v2 `validation.jsonl` · `test.jsonl`을 로컬로 받기(승인) → ① Gemini(캐시) → ③ Sonnet 배치(약 $6, 승인) → `upload/`에 올리기
+    - [x] dev PR #25 머지(12/5, CI 통과)
+    - [x] 12/7 학과 서버(`_srv/srv12.sh`): dev 5ec60c2 반영 · 8000 · 8001 재시작 → eval-0002(export-0001 × ds-v2, ②만). EC2 터널 키(`easyq-ec2-tunnel-2`, SHA256:hRj0LUqa…XA4yA) 등록(`_srv/srv13.sh`, 8000 포워딩 전용, 줄 이름 `easyq-tunnel-ec2-backend`). 개발 PC 키는 EC2 터널 확인 뒤 삭제
+    - [x] 12/7 ①③ 점수(로컬, 승인): ds-v2 검증 475 · 시험 601 받음(AI Hub 0) → ① gemini-embedding-2 → ③ Sonnet 배치 `msgbatch_01MP5gYdf8SXuUAVg1q4sAzQ`(1,076건, 넘김 101) → `upload/baselines.json` → eval-0003(`_srv/srv14.sh`)
+    - [x] 12/7 시험셋 결과(eval-0003, test-v1): ROC-AUC **0.930**(0.908~0.951) · 오답 즉답률 1.4%(0.7~3.1%) · TPR 0.534(0.460~0.606) · fp16 하락 0.00001 · p95 99 ms. 베이스라인 AUC ① 0.522 · ② 0.868 · ③ 0.920(TPR 0.258, 구간 겹침 → 보고서에는 같은 오답 즉답률에서 TPR 2배 · 속도 · 비용으로 설명). τ_LLM 95
+    - [x] 12/7 등록(`_srv/srv15.sh`): **judge-v1**(eval-0003, test_use_count 1, deployable, sha256 f53c629a…). 시험 서빙(export-0001) 그대로
+    - [x] 12/8 15:58 전환 점검(`_srv/srv16.sh`, 혼자): 전환 judge-v1(적재 점검 통과, τ_LLM 95 전달) → 판정 ANSWER 24 ms → 롤백 LLM_ONLY(keepalive loaded false, 판정 **611 · HTTP 503**) → 롤백 대상 judge-v1로 재서빙 → 판정 16 ms. 지금 judge-v1 CUSTOM. LLM_ONLY 구간은 약 1초라 백엔드 MODEL_UNAVAILABLE 대체는 따로 확인 필요. PR #26(7.4.6 재수집, 엄윤종, Claude 검토 · design-changes 20 승인)은 12/8 dev 머지, 서버 반영은 8000 재시작 필요(611 백엔드 확인 때 같이)
     - 질문: design-changes 19(7.4.14 자동 평가 대신 "먼저 평가") 결정
   - 남은 순서: 백엔드 연결 마무리(위) → τ_LLM · 답변 프롬프트 검증셋 측정(Sonnet 배치 약 $5, 승인 필요) → answer-v2 · llm-only-v2 제안(의견 질문 규칙 · "충분" 정의 · 그림 · 표만 가리키는 근거는 INSUFFICIENT) → 시험셋(엄윤종) 뒤 등록 · 배포
   - 지움(12/3, 최의찬 결정): `trainer/requirements-server.txt` · `requirements-gpu-server.txt`(.pylib 직접 설치용, 이제 안 씀)
