@@ -55,6 +55,10 @@ class FakeScorerFactory:
         return scorer
 
 
+def FlipScorerFactory() -> FakeScorerFactory:  # noqa: N802  (작업 입력에 "모듈:이름"으로 넘긴다)
+    return FakeScorerFactory(flip=True)
+
+
 def run_export_with_fake(ctx):
     from modules.export.job import run_export_job
 

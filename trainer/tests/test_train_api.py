@@ -100,7 +100,7 @@ def test_update_config_wrong_body_is_603(client):
     ({"dataset_version": "ds-v1", "auto_pipeline": False, "config_override": {"epochs": 0}}, 603),
     ({"dataset_version": "ds-v1", "auto_pipeline": False, "init_from": "/etc"}, 603),
     ({"dataset_version": "ds-v2", "auto_pipeline": True}, 603),  # 시험셋 없는 데이터셋
-    ({"dataset_version": "ds-v1"}, 600),  # auto_pipeline 기본 true: 6단계 전까지 미구현
+    ({"dataset_version": "ds-v2"}, 603),  # auto_pipeline 기본 true
 ])
 def test_create_train_job_errors(client, body, code):
     r = client[0].post("/api/v1/train-jobs", headers=KEY, json=body)

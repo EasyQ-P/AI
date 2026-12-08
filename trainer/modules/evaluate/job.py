@@ -42,9 +42,13 @@ def _baseline_request(payload: dict) -> Optional[BaselineRequest]:
 
 
 def run_eval_job(ctx) -> dict:
+    return evaluate_model(ctx, ctx.payload, ctx.payload["job_id"])
+
+
+def evaluate_model(ctx, payload: dict, evaluation_id: str) -> dict:
+    """평가하고 {"evaluation": 리포트}를 돌려준다. 자동 연결 학습(7.4.7)도 같은 입력으로 부른다."""
     from modules.evaluate.baselines import EVALUATORS, llm_only_from
 
-    payload = ctx.payload
     ctx.report(stage="eval", progress=0.0)
     request = _baseline_request(payload)
     result = evaluate(
@@ -65,11 +69,11 @@ def run_eval_job(ctx) -> dict:
         report["baselines"] = merged
         report["llm_only"] = llm_only_from(merged)
     if payload.get("evaluations_root"):
-        report_path = Path(payload["evaluations_root"]) / f"{payload['job_id']}.json"
+        report_path = Path(payload["evaluations_root"]) / f"{evaluation_id}.json"
         report["report_uri"] = str(report_path)
         report_path.parent.mkdir(parents=True, exist_ok=True)
         write_json_atomic(report_path, {
-            "evaluation_id": payload.get("job_id"),
+            "evaluation_id": evaluation_id,
             **{field: payload.get(field) for field in VERSION_FIELDS},
             **report,
             "questions": result.questions,
