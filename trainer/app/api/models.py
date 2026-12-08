@@ -142,15 +142,23 @@ def _build_package(export: dict, version: str, manifest: dict) -> Path:
 @router.post("/models")
 def register_model(body: RegisterModelRequest, session: Annotated[Session, Depends(get_session)]) -> dict:
     """7.4.16 모델 버전 등록 (T-12)"""
-    evaluation = session.get(RegEvaluation, body.evaluation_id)
-    job = session.get(RegJob, body.evaluation_id)
+    return ok(register_evaluation(session, body.evaluation_id, body.memo))
+
+
+def register_evaluation(session: Session, evaluation_id: str, memo: Optional[str]) -> dict:
+    """등록 조건 확인(시험셋 사용 횟수) → 등록 → 서빙 버전과 비교. 7.4.16과 자동 연결 학습(7.4.7)이 같이 쓴다.
+
+    미달이면 TrainerError(615, data.failures · test_use_count). 성공하면 7.4.16 응답 data.
+    """
+    evaluation = session.get(RegEvaluation, evaluation_id)
+    job = session.get(RegJob, evaluation_id)
     if evaluation is None or job is None or job.status != "SUCCEEDED":
-        raise TrainerError(Code.NOT_FOUND, f"succeeded evaluation not found: {body.evaluation_id}")
+        raise TrainerError(Code.NOT_FOUND, f"succeeded evaluation not found: {evaluation_id}")
     export_job_id = (evaluation.target or {}).get("export_job_id")
     export_job = session.get(RegJob, export_job_id or "")
     export = export_job.result if export_job is not None and isinstance(export_job.result, dict) else {}
     if not export.get("model_uri"):
-        raise TrainerError(Code.NOT_FOUND, f"evaluation is not of an fp16 export: {body.evaluation_id}")
+        raise TrainerError(Code.NOT_FOUND, f"evaluation is not of an fp16 export: {evaluation_id}")
     # 같은 변환본(같은 가중치)의 평가들: 이미 등록됐으면 610, 시험셋 사용 횟수는 모델 하나에 한 번만 센다
     same_export = [e for e in session.scalars(select(RegEvaluation)).all()
                    if isinstance(e.target, dict) and e.target.get("export_job_id") == export_job_id]
@@ -208,7 +216,7 @@ def register_model(body: RegisterModelRequest, session: Annotated[Session, Depen
     package = _build_package(export, version, manifest)
     model = RegModel(model_version=version, dataset_version=manifest["dataset_version"],
                      evaluation_id=evaluation.evaluation_id, artifact_uri=str(package), manifest=manifest,
-                     threshold=evaluation.threshold, status="REGISTERED", deployable=True, memo=body.memo)
+                     threshold=evaluation.threshold, status="REGISTERED", deployable=True, memo=memo)
     session.add(model)
     session.flush()
     if serving is not None:  # 서빙 중인 모델과 같은 시험셋으로 비교(7.4.14 기준)
@@ -220,8 +228,8 @@ def register_model(body: RegisterModelRequest, session: Annotated[Session, Depen
               meta={"model_version": version, "model_format": "pytorch-fp16",
                     "test_set_version": evaluation.test_set_version, "test_use_count": evaluation.test_use_count,
                     "deployable": deployable, "compared_with": compared_with})
-    return ok({"model_version": version, "artifact_uri": str(package), "manifest": manifest,
-               "status": "REGISTERED", "deployable": deployable, "compared_with": compared_with})
+    return {"model_version": version, "artifact_uri": str(package), "manifest": manifest,
+            "status": "REGISTERED", "deployable": deployable, "compared_with": compared_with}
 
 
 @router.get("/models")

@@ -1,7 +1,9 @@
 """7.4.7~7.4.11 학습 · 학습 파라미터 (T-05~T-08).
 
 - 학습은 작업 실행기로 별도 프로세스에서 돈다(modules.train.job). API는 202 + job_id만 바로 돌려준다.
-- auto_pipeline(변환 → 평가 → 등록 → 비교)은 변환 · 평가 모듈이 생긴 뒤(6단계) 붙인다. 그 전에는 600으로 거절한다.
+- auto_pipeline(기본 true): 같은 작업 번호로 학습 → fp16 변환 → 평가를 작업 프로세스가 잇고(modules.train.pipeline),
+  등록 조건 확인 → 등록 → 서빙 버전과 비교는 작업이 끝난 뒤 API 프로세스가 한다(app.jobs.finalize:finalize_train).
+  변환 · 평가 번호는 제출 때 정하고, 평가 베이스라인은 7.4.12와 같은 재사용 규칙을 쓴다(없는 ①③은 미달 → HELD).
   시험셋 없는 데이터셋(test_set_version = null)은 평가 · 등록을 할 수 없어 auto_pipeline = true를 603으로 거절한다
   (design-changes 9번).
 - 기본 학습 파라미터는 reg_train_configs에 이력으로 쌓고, is_default = true인 마지막 행이 현재 값이다.
@@ -16,12 +18,14 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
+from app.api.evaluations import DEFAULT_MAX_FPR, baseline_spec, dataset_eval_payload
+from app.api.export_jobs import EXPORTS_DIR
 from app.core.config import get_settings
 from app.core.errors import Code, TrainerError, ok
 from app.core.timefmt import to_kst_iso
 from app.db import get_session
 from app.db.models import RegDataset, RegFault, RegJob, RegTrainConfig
-from app.jobs.runner import cancel_job, submit_job
+from app.jobs.runner import JobRunner, cancel_job, submit_job
 from modules.train import config_errors, merge_config
 
 router = APIRouter(tags=["train-jobs"])
@@ -95,8 +99,6 @@ def create_train_job(body: CreateTrainJobRequest, session: Annotated[Session, De
     if body.auto_pipeline and dataset.test_set_version is None:
         raise TrainerError(Code.PARAM_OUT_OF_RANGE,
                            "dataset has no test set: only auto_pipeline=false is allowed")
-    if body.auto_pipeline:
-        raise TrainerError(Code.INTERNAL, "not implemented: auto_pipeline (use auto_pipeline=false)")
 
     payload = {
         "dataset_version": dataset.dataset_version,
@@ -107,7 +109,22 @@ def create_train_job(body: CreateTrainJobRequest, session: Annotated[Session, De
         "memo": body.memo,
         "auto_pipeline": body.auto_pipeline,
     }
-    job_id = submit_job("train", payload, body.request_id)
+    on_create = None
+    if body.auto_pipeline:
+        payload["pipeline"] = {
+            "memo": body.memo,
+            "export": {"exports_root": str(get_settings().data_root / EXPORTS_DIR)},
+            "eval": {**dataset_eval_payload(dataset, DEFAULT_MAX_FPR),
+                     "baselines": baseline_spec(session, dataset, config["base_model"])},
+        }
+
+        def on_create(job_session: Session, job_id: str) -> None:
+            # 변환 · 평가 번호를 미리 정한다. 실행기 잠금 안이고, 이 작업이 끝날 때까지 다른 GPU 작업(변환 · 평가)은
+            # 609로 막히므로 같은 번호가 다른 작업에 가지 않는다. 행은 작업이 끝난 뒤 마무리(finalize_train)가 만든다
+            payload["pipeline"]["export_job_id"] = JobRunner.next_job_id(job_session, "export")
+            payload["pipeline"]["evaluation_id"] = JobRunner.next_job_id(job_session, "eval")
+
+    job_id = submit_job("train", payload, body.request_id, on_create)
     job = session.get(RegJob, job_id)
     if job is not None:
         session.refresh(job)

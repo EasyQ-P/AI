@@ -1,7 +1,8 @@
 """학습 작업 핸들러 (7.4.7 · 7.4.8). 작업 실행기가 별도 프로세스에서 부른다: modules.train.job:run_train_job
 
 payload(학습서버 API가 만든다): dataset_version, dataset_dir, checkpoints_root, config(실제로 쓸 전체 값), init_from,
-auto_pipeline(지금은 false만 온다), backend(시험용 "모듈:이름", 없으면 torch)
+auto_pipeline, pipeline(auto_pipeline일 때 변환 · 평가 입력, modules.train.pipeline),
+backend(시험용 "모듈:이름", 없으면 torch)
 체크포인트는 {checkpoints_root}/{job_id}/checkpoint/ 에 남는다. DB에는 쓰지 않는다(상태 파일만).
 """
 
@@ -19,7 +20,8 @@ def _load_backend(path: Optional[str]):
     return getattr(importlib.import_module(module_name), attr)()
 
 
-def run_train_job(ctx) -> dict:
+def train_stage(ctx) -> dict:
+    """학습만 한다. 결과 {"train": 요약, "checkpoint_uri": 경로}."""
     payload = ctx.payload
     ctx.report(stage="train", progress=0.0, config=payload["config"])
     info = train(
@@ -33,4 +35,12 @@ def run_train_job(ctx) -> dict:
         check_cancel=ctx.check_cancel,
     )
     ctx.report(curve=info.curve, best_epoch=info.best_epoch, checkpoint_uri=str(info.path), config=info.config)
-    return {"train": info.summary()}
+    return {"train": info.summary(), "checkpoint_uri": str(info.path)}
+
+
+def run_train_job(ctx) -> dict:
+    if ctx.payload.get("auto_pipeline"):
+        from modules.train.pipeline import run_pipeline
+
+        return run_pipeline(ctx)
+    return {"train": train_stage(ctx)["train"]}

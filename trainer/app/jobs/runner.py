@@ -40,6 +40,7 @@ ACTIVE_STATUSES = ("QUEUED", "RUNNING")
 # 작업이 실패했을 때 남길 장애 코드(8.4)
 FAULT_CODES = {"collect": Code.COLLECTION_FAILED, "train": Code.TRAIN_FAILED,
                "eval": Code.EVAL_FAILED, "export": Code.EXPORT_FAILED}
+STAGE_FAULT_CODES = {"export": Code.EXPORT_FAILED, "eval": Code.EVAL_FAILED}
 # 작업 종류 → 핸들러("모듈:함수"). 학습 · 변환 · 평가 · 수집 모듈을 만들면 여기에 넣는다.
 DEFAULT_HANDLERS: dict = {
     "collect": "modules.collect.job:run_collect_job",
@@ -49,7 +50,10 @@ DEFAULT_HANDLERS: dict = {
 }
 # 작업이 SUCCEEDED로 끝나면 API 프로세스에서 결과를 다른 레지스트리 표로 옮긴다(작업 프로세스는 DB에 쓰지 않는다)
 DEFAULT_FINALIZERS: dict = {"collect": "app.jobs.finalize:finalize_collection",
-                            "eval": "app.jobs.finalize:finalize_evaluation"}
+                            "eval": "app.jobs.finalize:finalize_evaluation",
+                            "train": "app.jobs.finalize:finalize_train"}
+# SUCCEEDED가 아니어도 마무리를 부르는 작업 종류. 자동 연결 학습은 실패 · 중단 · HELD여도 끝난 변환 · 평가를 기록한다
+FINALIZE_ANY_END: frozenset = frozenset({"train"})
 TRAINER_DIR = Path(__file__).resolve().parents[2]
 
 
@@ -116,7 +120,7 @@ class JobRunner:
                     if owner is not None:
                         raise TrainerError(Code.GPU_BUSY, f"GPU in use by {owner}")
 
-            job_id = self._next_job_id(session, job_type)
+            job_id = self.next_job_id(session, job_type)
             session.add(RegJob(job_id=job_id, type=job_type, request_id=request_id, status="QUEUED",
                                config=payload.get("config")))
             if on_create is not None:
@@ -206,17 +210,22 @@ class JobRunner:
         job.finished_at = utcnow()
         if final == "SUCCEEDED":
             job.progress = 1.0
-            finalizer = self.finalizers.get(job.type)
-            if finalizer is not None:
-                try:
-                    module_name, _, attr = finalizer.partition(":")
-                    getattr(importlib.import_module(module_name), attr)(session, job)
-                except Exception as exc:  # 결과를 옮기지 못하면 실패로 남긴다(조용히 넘기지 않는다)
-                    logger.exception("finalize failed: %s", job.job_id)
-                    final, error = "FAILED", f"finalize failed: {type(exc).__name__}"
-                    job.status = final
+        finalizer = self.finalizers.get(job.type)
+        if finalizer is not None and (final == "SUCCEEDED" or job.type in FINALIZE_ANY_END):
+            try:
+                module_name, _, attr = finalizer.partition(":")
+                getattr(importlib.import_module(module_name), attr)(session, job)
+                final = job.status  # 자동 연결 학습은 등록 조건 미달이면 HELD(below_target)로 바꾼다
+            except Exception as exc:  # 결과를 옮기지 못하면 실패로 남긴다(조용히 넘기지 않는다)
+                logger.exception("finalize failed: %s", job.job_id)
+                if final != "FAILED" or error is None:
+                    error = f"finalize failed: {type(exc).__name__}"
+                final = "FAILED"
+                job.status = final
+        code = int(FAULT_CODES.get(job.type, Code.INTERNAL))
+        if job.type == "train" and job.stage in STAGE_FAULT_CODES:  # 자동 연결 학습이 변환 · 평가에서 실패
+            code = int(STAGE_FAULT_CODES[job.stage])
         if final == "FAILED":
-            code = int(FAULT_CODES.get(job.type, Code.INTERNAL))
             session.flush()
             job.fault_id = record_fault(code, job.type, job.job_id, error or "job failed",
                                         session=session, log_dir=self.log_dir)
@@ -226,7 +235,7 @@ class JobRunner:
         failed = final == "FAILED"
         self._log("job.finished", f"{job.type} job {final.lower()}", job.job_id, job.request_id,
                   level="ERROR" if failed else "INFO",
-                  code=str(int(FAULT_CODES.get(job.type, Code.INTERNAL))) if failed else "OK",
+                  code=str(code) if failed else "OK",
                   duration_ms=duration,
                   meta={"type": job.type, "status": final, "stage": job.stage, "hold_reason": job.hold_reason,
                         "fault_id": job.fault_id})
@@ -306,7 +315,7 @@ class JobRunner:
         return status if isinstance(status, dict) else {}
 
     @staticmethod
-    def _next_job_id(session: Session, job_type: str) -> str:
+    def next_job_id(session: Session, job_type: str) -> str:
         ids = session.scalars(select(RegJob.job_id).where(RegJob.type == job_type)).all()
         numbers = [int(i.rsplit("-", 1)[1]) for i in ids if i.rsplit("-", 1)[-1].isdigit()]
         return f"{job_type}-{max(numbers, default=0) + 1:04d}"

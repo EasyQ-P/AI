@@ -31,6 +31,9 @@ from modules.train.config import DEFAULT_CONFIG
 
 router = APIRouter(tags=["evaluations"])
 EVALUATIONS_DIR = "evaluations"
+DEFAULT_MAX_FPR = 0.04
+DEFAULT_LLM_MODEL_ID = "claude-sonnet-5-5"
+DEFAULT_LLM_PROMPT_VERSION = "llm-only-v1"
 
 
 class EvaluationTarget(BaseModel):
@@ -41,13 +44,13 @@ class EvaluationTarget(BaseModel):
 class CreateEvaluationRequest(BaseModel):
     target: EvaluationTarget
     dataset_version: str = Field(min_length=1, max_length=20)
-    max_fpr: float = Field(default=0.04, gt=0, le=0.5)
+    max_fpr: float = Field(default=DEFAULT_MAX_FPR, gt=0, le=0.5)
     with_baselines: bool = True
     # ①③ 로컬 점수 파일(design-changes 18번). DATA_ROOT/upload 안에 둔다. 없으면 이전 평가 결과를 재사용한다
     baseline_scores_path: Optional[str] = Field(default=None, min_length=1, max_length=500)
     # ③ 재사용 기준(점수 파일이 없을 때). 서비스 LLM_ONLY 모델 ID와 같게 둔다
-    llm_model_id: str = Field(default="claude-sonnet-5-5", min_length=1, max_length=100)
-    llm_prompt_version: str = Field(default="llm-only-v1", min_length=1, max_length=40)
+    llm_model_id: str = Field(default=DEFAULT_LLM_MODEL_ID, min_length=1, max_length=100)
+    llm_prompt_version: str = Field(default=DEFAULT_LLM_PROMPT_VERSION, min_length=1, max_length=40)
 
 
 def _score_file(path: str) -> tuple:
@@ -82,15 +85,22 @@ def _reusable(session: Session, dataset: RegDataset) -> list:
 
 
 def _baseline_spec(session: Session, body: "CreateEvaluationRequest", dataset: RegDataset, export: dict) -> dict:
-    """이번에 새로 잴 베이스라인과 재사용할 베이스라인을 정한다.
+    train_job = session.get(RegJob, export.get("train_job_id") or "")
+    base_model = ((train_job.config if train_job is not None else None) or {}).get("base_model") \
+        or DEFAULT_CONFIG["base_model"]
+    return baseline_spec(session, dataset, base_model, body.max_fpr, body.llm_model_id, body.llm_prompt_version,
+                         body.baseline_scores_path)
+
+
+def baseline_spec(session: Session, dataset: RegDataset, base_model: str, max_fpr: float = DEFAULT_MAX_FPR,
+                  llm_model_id: str = DEFAULT_LLM_MODEL_ID, llm_prompt_version: str = DEFAULT_LLM_PROMPT_VERSION,
+                  baseline_scores_path: Optional[str] = None) -> dict:
+    """이번에 새로 잴 베이스라인과 재사용할 베이스라인을 정한다. 7.4.12와 자동 연결 학습(7.4.7)이 같이 쓴다.
 
     ①③은 점수 파일에 있으면 새로 재고, 없으면 같은 검증 · 시험셋의 이전 결과를 재사용한다.
     ②는 같은 검증 · 시험셋 · 같은 기반 모델의 이전 결과가 있으면 재사용하고, 없으면 GPU로 잰다.
     """
-    score_path, from_file = _score_file(body.baseline_scores_path) if body.baseline_scores_path else (None, set())
-    train_job = session.get(RegJob, export.get("train_job_id") or "")
-    base_model = ((train_job.config if train_job is not None else None) or {}).get("base_model") \
-        or DEFAULT_CONFIG["base_model"]
+    score_path, from_file = _score_file(baseline_scores_path) if baseline_scores_path else (None, set())
     previous = _reusable(session, dataset)
     reused, pretrained_dir = [], None
     for evaluator in EVALUATORS:
@@ -99,14 +109,14 @@ def _baseline_spec(session: Session, body: "CreateEvaluationRequest", dataset: R
         found = None
         for evaluation_id, baselines in previous:
             for entry in baselines or []:
-                if entry.get("evaluator") != evaluator or entry.get("max_fpr") != body.max_fpr:
+                if entry.get("evaluator") != evaluator or entry.get("max_fpr") != max_fpr:
                     continue  # τ 선정 규칙(max_fpr)이 같아야 재사용한다
                 config = entry.get("config") or {}
                 if evaluator == "PRETRAINED" and config.get("base_model") != base_model:
                     continue
                 # ③은 서비스가 지금 쓰는 프롬프트 버전 · 모델 ID와 같아야 재사용한다(9.2)
-                if evaluator == "SONNET_ONLY" and (config.get("llm_prompt_version") != body.llm_prompt_version
-                                                   or config.get("llm_model_id") != body.llm_model_id):
+                if evaluator == "SONNET_ONLY" and (config.get("llm_prompt_version") != llm_prompt_version
+                                                   or config.get("llm_model_id") != llm_model_id):
                     continue
                 found = {**entry, "reused": True, "reused_from": entry.get("reused_from") or evaluation_id}
                 break
@@ -118,6 +128,19 @@ def _baseline_spec(session: Session, body: "CreateEvaluationRequest", dataset: R
             pretrained_dir = base_model
     return {"pretrained_dir": pretrained_dir, "base_model": base_model,
             "baseline_scores_path": score_path, "reused": reused}
+
+
+def dataset_eval_payload(dataset: RegDataset, max_fpr: float) -> dict:
+    """평가 작업 입력 중 데이터셋 부분(7.4.12 · 자동 연결 학습 공통)."""
+    return {
+        "dataset_dir": dataset.storage_uri,
+        "max_fpr": max_fpr,
+        "dataset_version": dataset.dataset_version,
+        "validation_set_version": dataset.validation_set_version,
+        "test_set_version": dataset.test_set_version,
+        "retrieval_config_version": dataset.retrieval_config_version,
+        "evaluations_root": str(get_settings().data_root / EVALUATIONS_DIR),
+    }
 
 
 def _export_result(session: Session, export_job_id: str) -> dict:
@@ -147,13 +170,8 @@ def create_evaluation(body: CreateEvaluationRequest, session: Annotated[Session,
         "export_job_id": target.export_job_id,
         "fp16_dir": export["model_uri"],
         "fp32_dir": export["checkpoint_uri"],
-        "dataset_dir": dataset.storage_uri,
-        "max_fpr": body.max_fpr,
         "latency_p95_ms": export.get("latency_p95_ms"),
-        "dataset_version": dataset.dataset_version,
-        "validation_set_version": dataset.validation_set_version,
-        "test_set_version": dataset.test_set_version,
-        "evaluations_root": str(get_settings().data_root / EVALUATIONS_DIR),
+        **dataset_eval_payload(dataset, body.max_fpr),
     }
     if body.with_baselines and dataset.test_set_version:  # 베이스라인은 시험셋으로 잰다
         payload["baselines"] = _baseline_spec(session, body, dataset, export)

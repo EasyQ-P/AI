@@ -37,6 +37,8 @@ class FakeSeedRun:
     def save(self, path: Path) -> None:
         path.mkdir(parents=True, exist_ok=True)
         (path / "weights.json").write_text(json.dumps({"seed": self.seed, "epoch": self.epoch}), encoding="utf-8")
+        if self.backend.write_weights:  # 변환 입력(자동 연결 학습 시험)
+            (path / "model.safetensors").write_bytes(b"fp32-weights")
 
     def close(self) -> None:
         self.closed = True
@@ -44,6 +46,8 @@ class FakeSeedRun:
 
 
 class FakeBackend:
+    write_weights = False
+
     def __init__(self, schedule: Optional[dict] = None, batches: int = 2):
         self.schedule = schedule or {}
         self.batches = batches
@@ -65,6 +69,36 @@ def run_with_fake(ctx):
 
     ctx.payload["backend"] = "tests.train_fakes:FakeBackend"
     return run_train_job(ctx)
+
+
+class FakeBackendWithWeights(FakeBackend):
+    write_weights = True
+
+
+def _run_pipeline(ctx, factory: str, backend: str = "tests.train_fakes:FakeBackendWithWeights"):
+    from modules.train.job import run_train_job
+
+    ctx.payload["backend"] = backend
+    spec = ctx.payload.get("pipeline")
+    if spec:
+        spec["export"].update(backend="tests.eval_fakes:FakeExportBackend", repeats=3)
+        spec["eval"]["factory"] = factory
+    return run_train_job(ctx)
+
+
+def run_pipeline_with_fake(ctx):
+    """자동 연결 학습 시험용: 학습 · 변환 · 평가 모두 가짜 백엔드."""
+    return _run_pipeline(ctx, "tests.eval_fakes:FakeScorerFactory")
+
+
+def run_pipeline_with_flip(ctx):
+    """fp16 채점기가 검증 질문 하나를 낮춰 fp16 하락이 생긴다 → HELD(precision_drop)."""
+    return _run_pipeline(ctx, "tests.eval_fakes:FlipScorerFactory")
+
+
+def run_pipeline_export_fails(ctx):
+    """체크포인트에 model.safetensors가 없다 → 변환 단계에서 FAILED."""
+    return _run_pipeline(ctx, "tests.eval_fakes:FakeScorerFactory", backend="tests.train_fakes:FakeBackend")
 
 
 def train_row(pair_id: str, target: int, hard_negative: bool = False) -> dict:
