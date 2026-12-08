@@ -3,9 +3,21 @@
 작업 실행기(runner)가 작업 종류별로 부른다. 여러 번 불려도 같은 결과가 되게 쓴다(멱등).
 """
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.db.models import RegEvaluation, RegJob
+from app.core.errors import Code
+from app.db.models import RegEvaluation, RegFault, RegJob
+from modules.fault import record_fault
+
+
+def finalize_collection(session: Session, job: RegJob) -> None:
+    """수집 작업에서 빠진 항목(result["excluded_items"])을 하나씩 장애 602로 남긴다(7.4.6)."""
+    recorded = set(session.scalars(select(RegFault.message).where(RegFault.job_id == job.job_id)))
+    for item in (job.result or {}).get("excluded_items") or []:
+        message = f"source {item['index']} ({item['name']}): {item['reason']}"
+        if message not in recorded:
+            record_fault(int(Code.COLLECTION_FAILED), "collect", job.job_id, message, session=session)
 
 
 def finalize_evaluation(session: Session, job: RegJob) -> None:
