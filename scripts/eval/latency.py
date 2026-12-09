@@ -239,7 +239,8 @@ def main(argv=None):
     for name, data in (('probes.jsonl', probe_rows), ('chunks.jsonl', chunk_rows)):
         (a.out / name).write_text(''.join(json.dumps(r, ensure_ascii=False) + '\n' for r in data), encoding='utf-8')
     p, c = summary['probes'], summary['chunks']
-    print(json.dumps({'pass': summary['pass'], 'offset_ms': summary['offset_ms'], 'probes_measured': f"{p['measured']}/{p['n']}",
+    print(json.dumps({'pass': summary['pass'], 'offset_ms': summary['offset_ms'],
+                      'probes_measured': f"{p['measured']}/{p['n']}",
                       'probe_max_from_start_s': p['delay_from_start_s'].get('max'),
                       'probe_max_from_end_s': p['delay_from_end_s'].get('max'),
                       'pass_from_start': p['pass_from_start'], 'pass_from_end': p['pass_from_end'],
