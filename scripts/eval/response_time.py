@@ -310,7 +310,7 @@ def summarize(rows):
 
 def load_items(path, lectures, limit=None):
     by_lec = {lec: [] for lec in lectures}
-    with open(path, encoding='utf-8') as f:
+    with open(path, encoding='utf-8-sig') as f:
         for line in f:
             if not line.strip():
                 continue
@@ -346,7 +346,7 @@ async def main_async(a):
     if not a.resume and path.exists() and path.stat().st_size:   # 두 번째 강연에서 --resume을 빼먹어도 안 지움
         raise SystemExit(f'{path}에 이미 결과가 있음: 이어서 내려면 --resume, 새로 재려면 다른 --out')
     if a.resume and path.exists():   # 오류 없이 확정된 질문은 건너뛰고, 나머지 줄은 지운 뒤 다시 낸다
-        kept = [json.loads(line) for line in path.open(encoding='utf-8') if line.strip()]
+        kept = [json.loads(line) for line in path.open(encoding='utf-8-sig') if line.strip()]
         kept = [r for r in kept if not r.get('error') and r.get('final_s') is not None]
         done = {r['eval_question_id'] for r in kept}
         items = {lec: [it for it in its if it['eval_question_id'] not in done] for lec, its in items.items()}
@@ -362,7 +362,7 @@ async def main_async(a):
             except RuntimeError as exc:   # 입장 실패 · 연결 실패 · WebSocket 끊김: 여기까지 쓴 줄은 남긴다
                 stopped = f'{lec}: {exc}'
                 break
-    rows = [json.loads(line) for line in path.open(encoding='utf-8') if line.strip()]
+    rows = [json.loads(line) for line in path.open(encoding='utf-8-sig') if line.strip()]
     summary = summarize(rows)
     (a.out / 'summary.json').write_text(json.dumps(summary, ensure_ascii=False, indent=1), encoding='utf-8')
     print(json.dumps({k: summary[k] for k in ('questions', 'finalized', 'errors', 'outcomes', 'pass')},

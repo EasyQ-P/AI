@@ -154,6 +154,16 @@ class ServiceDownTest(unittest.TestCase):
         self.assertEqual(rt.main(self.args('http://127.0.0.1:9', '--resume')), 1)   # --resume은 진행, 앞 줄 유지
         self.assertIn('q0', (out / 'results.jsonl').read_text(encoding='utf-8'))
 
+    def test_resume_reads_bom_file(self):   # PowerShell 5.1 Set-Content -Encoding utf8 (12-09 리허설)
+        out = self.d / 'o'
+        out.mkdir()
+        row = {'eval_question_id': 'q0', 'final_s': 1.0, 'outcome': 'ESCALATED'}
+        (out / 'results.jsonl').write_text(json.dumps(row) + '\n', encoding='utf-8-sig')
+        self.assertEqual(rt.main(self.args('http://127.0.0.1:9', '--resume')), 1)
+        text = (out / 'results.jsonl').read_text(encoding='utf-8')
+        self.assertIn('q0', text)
+        self.assertFalse(text.startswith('﻿'))   # 다시 쓴 파일에는 BOM이 없다
+
 
 if __name__ == '__main__':
     unittest.main()

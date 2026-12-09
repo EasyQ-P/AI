@@ -234,7 +234,7 @@ def main(argv=None) -> int:
 
     ref, pages = norm_with_pages(a.script.read_text(encoding="utf-8"))
     hyp_path = a.chunks or a.finals
-    finals = [json.loads(line) for line in hyp_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    finals = [json.loads(line) for line in hyp_path.read_text(encoding="utf-8-sig").splitlines() if line.strip()]
     if a.chunks:
         finals = service_chunks(finals, a.session_id)
     hyp, spans = hyp_with_times(finals)

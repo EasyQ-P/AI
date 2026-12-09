@@ -106,6 +106,12 @@ class MainTest(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 rt.parse_named(['test.jsonl'])
 
+    def test_read_jsonl_ignores_bom(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / 'x.jsonl'
+            p.write_text('{"a": 1}\n{"a": 2}\n', encoding='utf-8-sig')
+            self.assertEqual(rt.read_jsonl(p), [{'a': 1}, {'a': 2}])
+
 
 if __name__ == '__main__':
     unittest.main()
