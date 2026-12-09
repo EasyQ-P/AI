@@ -76,7 +76,7 @@ class EvidenceIndex:
     def document(self, lecture, page, content):
         rows = self.pages.get((lecture, page))
         if page is None:
-            return None, 'no_page'
+            return self.document_by_text(lecture, content)
         if not rows:
             return f'{lecture}_D{page}_1', 'page_guess'
         text = squash(content)
@@ -87,6 +87,20 @@ class EvidenceIndex:
             return rows[0][0], 'page'
         best = max(rows, key=lambda r: difflib.SequenceMatcher(None, text, r[1], autojunk=False).ratio())
         return best[0], 'similar'
+
+    def document_by_text(self, lecture, content, min_ratio=0.9):
+        """내보내기에 page_no가 없을 때(12-09 백-1 파일): 그 강의 교안 조각 전체에서 글로 찾는다."""
+        rows = [row for (lec, _), page_rows in self.pages.items() if lec == lecture for row in page_rows]
+        text = squash(content)
+        same = [eid for eid, t in rows if t == text]
+        if len(same) == 1:
+            return same[0], 'text_no_page'
+        if not rows:
+            return None, 'no_page'
+        ratio, eid = max((difflib.SequenceMatcher(None, text, t, autojunk=False).ratio(), e) for e, t in rows)
+        if ratio >= min_ratio:
+            return eid, 'similar_no_page'
+        return None, 'no_page'
 
     def transcript(self, lecture, start, end):
         rows = self.talk.get(lecture) or []

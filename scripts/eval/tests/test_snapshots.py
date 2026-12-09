@@ -44,6 +44,12 @@ class IndexTest(unittest.TestCase):
         self.assertEqual(self.ix.document(LEC, None, 'x'), (None, 'no_page'))
         self.assertEqual(self.ix.document(SELF, 2, '자체 교안'), (f'{SELF}_D2_1', 'text'))
 
+    def test_document_without_page_matches_by_text(self):
+        self.assertEqual(self.ix.document(LEC, None, '벡터화와 정렬'), (f'{LEC}_D4_2', 'text_no_page'))
+        self.assertEqual(self.ix.document(LEC, None, '루프 펼치기 앞부분.'), (f'{LEC}_D4_1', 'similar_no_page'))
+        self.assertEqual(self.ix.document(LEC, None, '전혀 다른 글'), (None, 'no_page'))
+        self.assertEqual(self.ix.document('없는강의', None, '캐시 라인 크기'), (None, 'no_page'))
+
     def test_transcript(self):
         self.assertEqual(self.ix.transcript(LEC, 30000, 60000), (f'{LEC}_T0002', 'start'))
         self.assertEqual(self.ix.transcript(LEC, 50000, 89000), (f'{LEC}_T0003', 'overlap'))
