@@ -85,6 +85,7 @@ class MeasureTest(unittest.TestCase):
         self.assertEqual(s['chunks']['index_s']['p50'], 3.0)
         self.assertTrue(s['chunks']['all_speech_within_target'])
         self.assertTrue(s['probes']['pass_from_start'])
+        self.assertEqual(s['pass'], s['probes']['pass_from_start'])
 
     def test_not_indexed_and_changed_finals(self):
         fs = finals(9)

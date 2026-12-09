@@ -9,6 +9,7 @@
                오프셋(녹음 0초 = 서비스 몇 ms)은 조각마다 "조각 start_ms − 그 조각 첫 PC 발화의 녹음 시각"의 중앙값.
   반영 시각  = 그 발화 글이 든 서비스 조각의 indexed_at (READY)
   지연       = 반영 시각 − 말한 시각. 발화 시작 기준 · 끝 기준 둘 다 낸다(PC 발화는 평균 약 14초로 길다).
+               통과(pass) = 20개 모두 발화 시작 기준 ≤ 45초(엄격 쪽, 12-09 ai-1). 끝 기준은 참고.
 
 보완(조각 단위, 서비스 데이터만, 오프셋 필요 없음):
   조각은 STT 확정 발화를 30초 넘게 모아 한 번에 저장 · 색인한다(backend live/audio.py TranscriptWindow).
@@ -177,6 +178,7 @@ def measure(chunks, started_at, finals, probes):
     waits = [r for r in chunk_rows if r['indexed']]
     full = len(ok) == len(probes)
     summary = {
+        'pass': full and all(v <= TARGET_S for v in by_start),   # 통과 판정 = 발화 시작 기준(엄격, 12-09 ai-1)
         'target_s': TARGET_S, 'offset_ms': offset, 'offset_spread_ms': spread,
         'probes': {'n': len(probes), 'measured': len(ok),
                    'errors': {e: sum(r.get('error') == e for r in probe_rows) for e in ('not_found', 'not_indexed')},
@@ -237,7 +239,7 @@ def main(argv=None):
     for name, data in (('probes.jsonl', probe_rows), ('chunks.jsonl', chunk_rows)):
         (a.out / name).write_text(''.join(json.dumps(r, ensure_ascii=False) + '\n' for r in data), encoding='utf-8')
     p, c = summary['probes'], summary['chunks']
-    print(json.dumps({'offset_ms': summary['offset_ms'], 'probes_measured': f"{p['measured']}/{p['n']}",
+    print(json.dumps({'pass': summary['pass'], 'offset_ms': summary['offset_ms'], 'probes_measured': f"{p['measured']}/{p['n']}",
                       'probe_max_from_start_s': p['delay_from_start_s'].get('max'),
                       'probe_max_from_end_s': p['delay_from_end_s'].get('max'),
                       'pass_from_start': p['pass_from_start'], 'pass_from_end': p['pass_from_end'],
