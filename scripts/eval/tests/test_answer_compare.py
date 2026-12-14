@@ -1,4 +1,5 @@
 import json
+import re
 
 import answer_compare as ac
 import pytest
@@ -82,13 +83,17 @@ def test_prepare_writes_both_versions_and_corpus(tmp_path, corpus):
     ac.main(["prepare", "--questions", str(qs), "--transcripts", str(tdir), "--slides", str(sdir),
              "--out-dir", str(out)])
     reqs = ac.read_jsonl(out / "requests.jsonl")
-    assert [r["custom_id"] for r in reqs] == ["answer-v1__q1", "answer-v2__q1"]   # OPINION 제외
+    assert [r["custom_id"] for r in reqs] == ["answer-v1__0000", "answer-v2__0000"]   # OPINION 제외
     assert reqs[0]["params"]["max_tokens"] == 1024 and reqs[0]["params"]["output_config"] == {"effort": "low"}
     assert "<evidence>" in reqs[1]["params"]["messages"][0]["content"]
     meta = json.loads((out / "meta.json").read_text(encoding="utf-8"))
     assert [e["chunk_id"] for e in meta["index"]["q1"]["evidence"]] == ["L1_T0003", "L1_T0002", "L1_T0001", "L1_D1_2_1"]
     assert len(ac.read_jsonl(out / "corpus" / "transcript" / "transcript.jsonl")) == 3
     assert ac.read_jsonl(out / "corpus" / "slides.jsonl")[1]["text"] == "힙은 트리"
+
+
+def test_custom_id_matches_batch_rule():
+    assert re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", ac.custom_id("answer-v2", 12))
 
 
 def test_aihub_rows_stop_before_api():
@@ -99,9 +104,9 @@ def test_aihub_rows_stop_before_api():
 def test_summarize_counts_and_writes_rows():
     info = {"lecture_id": "L1", "label": "ANSWERABLE", "evidence": EVIDENCE}
     meta = {"versions": ["answer-v1"], "index": {"q1": info, "q2": info}}
-    results = {"answer-v1__q1": {"text": "ANSWER\n가예요 [1]. 나예요.", "stop_reason": "end_turn",
+    results = {"answer-v1__0000": {"text": "ANSWER\n가예요 [1]. 나예요.", "stop_reason": "end_turn",
                                  "input_tokens": 1000, "output_tokens": 100},
-               "answer-v1__q2": {"text": "INSUFFICIENT", "stop_reason": "end_turn"}}
+               "answer-v1__0001": {"text": "INSUFFICIENT", "stop_reason": "end_turn"}}
     s = ac.summarize(meta, results)["summary"]["answer-v1"]
     assert s["counts"] == {"AI_ANSWERED": 1, "SECOND_STAGE_INSUFFICIENT": 1}
     assert s["answered_rate"] == 0.5 and s["sentence_citation_rate"] == 0.5

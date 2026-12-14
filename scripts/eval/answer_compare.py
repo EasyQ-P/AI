@@ -161,6 +161,11 @@ def sentence_citation_rate(answer: str) -> float:
 # ---- 명령 ------------------------------------------------------------------------------
 
 
+def custom_id(version: str, n: int) -> str:
+    """배치 요청 ID(영문 · 숫자 · _ · - 64자까지). 질문 번호에는 점 등이 있어 meta.json 질문 순서 번호를 쓴다."""
+    return f"{version}__{n:04d}"
+
+
 def select_questions(rows: list[dict], label: str, limit: int | None) -> list[dict]:
     if any(r.get("source") == "AIHUB" for r in rows):
         raise SystemExit("AI Hub 행이 있어 외부 API로 보내지 않습니다")
@@ -177,12 +182,12 @@ def cmd_prepare(args: argparse.Namespace) -> None:
     corpus = load_corpus(args.transcripts, args.slides)
     questions = select_questions(read_jsonl(args.questions), args.label, args.limit)
     requests, index = [], {}
-    for q in questions:
+    for n, q in enumerate(questions):
         evidence = evidence_items(q, corpus)
         index[q["eval_question_id"]] = {"lecture_id": q["lecture_id"], "label": q["label"], "evidence": evidence}
         ev = [AnswerEvidence(e["source_type"], e["label"], e["text"], e["before"], e["after"]) for e in evidence]
         for p in prompts:
-            requests.append({"custom_id": f"{p.version}__{q['eval_question_id']}", "params": {
+            requests.append({"custom_id": custom_id(p.version, n), "params": {
                 "model": args.model, "max_tokens": MAX_TOKENS, "system": p.system, "output_config": OUTPUT_CONFIG,
                 "messages": [{"role": "user", "content": p.build(q["question_text"], ev)}]}})
     out = args.out_dir
@@ -225,8 +230,8 @@ def summarize(meta: dict, results: dict[str, dict]) -> dict:
     for version in meta["versions"]:
         rows, counts, rates = [], {}, []
         tokens = [0, 0]
-        for qid, info in meta["index"].items():
-            r = results.get(f"{version}__{qid}") or {"text": None, "stop_reason": "missing"}
+        for n, (qid, info) in enumerate(meta["index"].items()):
+            r = results.get(custom_id(version, n)) or {"text": None, "stop_reason": "missing"}
             tokens[0] += r.get("input_tokens") or 0
             tokens[1] += r.get("output_tokens") or 0
             res = postprocess(r["text"], r["stop_reason"], info["evidence"])
