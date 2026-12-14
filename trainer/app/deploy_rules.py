@@ -87,11 +87,13 @@ def load_check(model: RegModel) -> dict:
                                                       model.threshold))
 
 
-def add_deployment(session: Session, operation: str, reason: Optional[str], model: Optional[RegModel]) -> RegDeployment:
+def add_deployment(session: Session, operation: str, reason: Optional[str], model: Optional[RegModel],
+                   threshold: Optional[float] = None) -> RegDeployment:
     """서빙 설정 한 행. model이 없으면 LLM_ONLY(현재 τ_LLM · 모델 ID · 프롬프트 버전 유지).
 
-    CUSTOM이면 그 버전의 τ와 그 버전 평가의 SONNET_ONLY 결과(τ_LLM · 모델 ID · 프롬프트 버전)를 쓴다.
-    평가에 SONNET_ONLY가 없으면 현재 값을 그대로 둔다. previous_version은 마지막으로 서빙한 CUSTOM 버전이다.
+    CUSTOM이면 그 버전의 τ(threshold를 주면 그 값, design-changes 22번)와 그 버전 평가의 SONNET_ONLY 결과
+    (τ_LLM · 모델 ID · 프롬프트 버전)를 쓴다. 평가에 SONNET_ONLY가 없으면 현재 값을 그대로 둔다.
+    previous_version은 마지막으로 서빙한 CUSTOM 버전이다(같은 버전의 τ만 바꾸면 이전 값을 그대로 둔다).
     """
     current = latest_deployment(session)
     llm = {"llm_only_threshold": current.llm_only_threshold if current is not None else None,
@@ -99,7 +101,8 @@ def add_deployment(session: Session, operation: str, reason: Optional[str], mode
            "llm_prompt_version": current.llm_prompt_version if current is not None else None}
     previous = None
     if current is not None:
-        previous = current.serving_version if current.mode == "CUSTOM" else current.previous_version
+        same = model is not None and current.mode == "CUSTOM" and current.serving_version == model.model_version
+        previous = current.serving_version if current.mode == "CUSTOM" and not same else current.previous_version
     if model is not None:
         evaluation = session.get(RegEvaluation, model.evaluation_id)
         llm_only = evaluation.llm_only if evaluation is not None and isinstance(evaluation.llm_only, dict) else None
@@ -109,7 +112,8 @@ def add_deployment(session: Session, operation: str, reason: Optional[str], mode
         if previous == model.model_version:  # LLM_ONLY에서 직전 버전으로 돌아가는 경우
             previous = None
         row = RegDeployment(mode="CUSTOM", serving_version=model.model_version, previous_version=previous,
-                            threshold=model.threshold, operation=operation, reason=reason, **llm)
+                            threshold=threshold if threshold is not None else model.threshold,
+                            operation=operation, reason=reason, **llm)
         model.served_before = True
     else:
         row = RegDeployment(mode="LLM_ONLY", serving_version=None, previous_version=previous, threshold=None,

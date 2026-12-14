@@ -4,6 +4,8 @@
   정식 배포 전에는 /health와 같은 기준(app.serving.current_serving)으로 시험 서빙 또는 LLM_ONLY를 보이고,
   τ_LLM · LLM 모델 ID · 프롬프트 버전은 null이다
   (정해 준 값이 없으므로 서비스 설정값을 그대로 쓴다, design-changes 16번).
+- 7.4.22 τ 변경(design-changes 22번): 지금 서빙 중인 버전을 threshold와 함께 보내면 비교 · 점검 없이 τ만 바꾼
+  설정 한 행을 더한다(reason 필수). threshold를 빼면 그 버전 평가의 τ로 되돌린다. 다른 버전에는 threshold를 줄 수 없다.
 - 7.4.22: 서빙한 적 없는 등록 버전으로 전환. 서빙 중인 CUSTOM 버전이 있으면 같은 시험셋으로 비교(미달 614),
   없으면 등록 조건만 본다. 8001에서 나란히 올려 점검 질문 5건(실패 605, GPU 사용 중 609) 뒤 설정 한 행을 추가한다.
   실제 교체는 서비스 keepalive가 새 설정을 보고 한다. τ_LLM 등은 그 버전 평가의 SONNET_ONLY 결과.
@@ -69,6 +71,7 @@ def get_deployment(session: Annotated[Session, Depends(get_session)]) -> dict:
 
 class SwitchRequest(BaseModel):
     model_version: str = Field(min_length=1, max_length=20)
+    threshold: Optional[float] = Field(default=None, gt=0, lt=1)  # 서빙 중인 버전의 τ만 바꿀 때
     reason: Optional[str] = Field(default=None, max_length=500)
 
 
@@ -94,9 +97,13 @@ def switch_deployment(body: SwitchRequest, session: Annotated[Session, Depends(g
 
 def _switch(body: SwitchRequest, session: Session) -> dict:
     model = usable_model(session, body.model_version)
+    serving = serving_custom_version(session)
+    if serving == model.model_version:
+        return _change_threshold(body, session, model)
+    if body.threshold is not None:
+        raise TrainerError(Code.MODEL_STATE, f"threshold can only be changed for the serving version ({serving})")
     if model.served_before:
         raise TrainerError(Code.MODEL_STATE, f"{model.model_version} was served before: use rollback")
-    serving = serving_custom_version(session)
     if serving is not None:  # 요청 시점의 서빙 버전과 같은 시험셋으로 비교(7.4.14)
         result = compare_models(session, session.get(RegModel, serving), model)
         if not result["deployable"]:
@@ -111,6 +118,15 @@ def _switch(body: SwitchRequest, session: Session) -> dict:
     check = load_check(model)
     row = add_deployment(session, "SWITCH", body.reason, model)
     _log("deployment.switched", row, body.reason, {"load_check": check})
+    return ok(deployment_view(row))
+
+
+def _change_threshold(body: SwitchRequest, session: Session, model: RegModel) -> dict:
+    """같은 버전 · 같은 가중치라 비교 · 적재 점검 없이 τ만 바꾼다. 서비스 keepalive가 새 τ를 8001에 전달한다."""
+    if not (body.reason or "").strip():
+        raise TrainerError(Code.PARAM_OUT_OF_RANGE, "reason is required to change the threshold")
+    row = add_deployment(session, "SWITCH", body.reason, model, threshold=body.threshold)
+    _log("deployment.threshold_changed", row, body.reason, {"evaluated_threshold": model.threshold})
     return ok(deployment_view(row))
 
 
