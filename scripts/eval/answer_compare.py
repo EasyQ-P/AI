@@ -78,7 +78,7 @@ class Corpus:
             cid = r["evidence_id"]
             self.by_id[cid] = {"chunk_id": cid, "lecture_id": r["lecture_id"], "source_type": "TRANSCRIPT",
                                "page_no": None, "start_ms": r["start_ms"], "chunk_index": r.get("chunk_index"),
-                               "text": r.get("evidence_text_ko") or ""}
+                               "text": r.get("evidence_text_ko") or r.get("text") or ""}
             self.order.setdefault((r["lecture_id"], "TRANSCRIPT"), []).append(cid)
         for r in sorted(slide_rows, key=lambda r: (r["lecture_id"], r["page_no"], r["chunk_index"])):
             cid = r["source_key"]
@@ -103,10 +103,14 @@ class Corpus:
         return before, after
 
 
-def load_corpus(transcript_dir: Path, slide_dir: Path) -> Corpus:
-    transcripts = [r for p in sorted(transcript_dir.glob("*.jsonl")) for r in read_jsonl(p)]
-    slides = [r for p in sorted(slide_dir.glob("*.jsonl")) for r in read_jsonl(p)]
-    return Corpus(transcripts, slides)
+def _jsonl_files(paths: list[Path]) -> list[Path]:
+    return [f for p in paths for f in (sorted(p.glob("*.jsonl")) if p.is_dir() else [p])]
+
+
+def load_corpus(transcripts: list[Path], slides: list[Path]) -> Corpus:
+    """발화 · 교안 조각(폴더면 안의 *.jsonl 전부, 파일이면 그 파일). 여러 개 줄 수 있다."""
+    return Corpus([r for f in _jsonl_files(transcripts) for r in read_jsonl(f)],
+                  [r for f in _jsonl_files(slides) for r in read_jsonl(f)])
 
 
 def pick_evidence(row: dict) -> list[str]:
@@ -119,12 +123,20 @@ def pick_evidence(row: dict) -> list[str]:
 
 
 def evidence_items(row: dict, corpus: Corpus) -> list[dict]:
+    if "service_evidence_ids" in row:   # 서비스가 실제로 넘긴 근거(--service-results)
+        return _items(row["service_evidence_ids"], corpus)
     texts = {c["evidence_id"]: c["evidence_text"] for c in row["candidates"]}
-    items = []
-    for cid in pick_evidence(row):
-        c = corpus.by_id[cid]
-        if c["text"] != texts[cid]:
+    ids = pick_evidence(row)
+    for cid in ids:
+        if corpus.by_id[cid]["text"] != texts[cid]:
             raise SystemExit(f"후보 글이 조각 파일과 다름: {cid}")
+    return _items(ids, corpus)
+
+
+def _items(ids: list[str], corpus: Corpus) -> list[dict]:
+    items = []
+    for cid in ids:
+        c = corpus.by_id[cid]
         before, after = corpus.context(cid)
         items.append({**c, "label": location_label(c["source_type"], c["page_no"], c["start_ms"]),
                       "before": before, "after": after})
@@ -195,6 +207,37 @@ def custom_id(version: str, n: int) -> str:
     return f"{version}__{n:04d}"
 
 
+def service_questions(test_rows: list[dict], results_path: Path, export_dir: Path, corpus: Corpus) -> list[dict]:
+    """서비스 측정(results.jsonl)에서 AI가 답한 질문만, 서비스가 답변에 넘긴 근거 그대로(backend-export
+    decisions.jsonl selected_evidence_ids → chunks.jsonl). 서비스 조각은 PC 조각 파일과 강의 · 발화 시작 시각
+    (교안은 글)로 맞춘다. 앞뒤 문맥은 내보내기에 없어 PC 조각 파일로 다시 만든다."""
+    if any(r.get("source") == "AIHUB" for r in test_rows):
+        raise SystemExit("AI Hub 행이 있어 외부 API로 보내지 않습니다")
+    tests = {r["eval_question_id"]: r for r in test_rows}
+    decisions = {d["question_id"]: d for d in read_jsonl(export_dir / "decisions.jsonl")}
+    chunks = {c["chunk_id"]: c for c in read_jsonl(export_dir / "chunks.jsonl")}
+    by_start = {(c["lecture_id"], c["start_ms"]): cid for cid, c in corpus.by_id.items()
+                if c["source_type"] == "TRANSCRIPT"}
+    by_text = {(c["lecture_id"], c["text"].strip()): cid for cid, c in corpus.by_id.items()
+               if c["source_type"] == "DOCUMENT"}
+    out = []
+    for r in read_jsonl(results_path):
+        if r.get("outcome") != "AI_ANSWERED":
+            continue
+        ids = []
+        for sid in decisions[r["question_id"]]["decision_snapshot"]["selected_evidence_ids"]:
+            c = chunks[sid]
+            key = (r["lecture_id"], c["start_ms"]) if c["source_type"] == "TRANSCRIPT" else \
+                (r["lecture_id"], c["content"].strip())
+            cid = (by_start if c["source_type"] == "TRANSCRIPT" else by_text).get(key)
+            if cid is None or corpus.by_id[cid]["text"].strip() != c["content"].strip():
+                raise SystemExit(f"서비스 조각을 조각 파일에서 못 찾음: {sid}")
+            ids.append(cid)
+        t = tests[r["eval_question_id"]]
+        out.append({**t, "service_evidence_ids": ids})
+    return sorted(out, key=lambda q: q["eval_question_id"])
+
+
 def select_questions(rows: list[dict], label: str, limit: int | None) -> list[dict]:
     if any(r.get("source") == "AIHUB" for r in rows):
         raise SystemExit("AI Hub 행이 있어 외부 API로 보내지 않습니다")
@@ -209,7 +252,10 @@ def select_questions(rows: list[dict], label: str, limit: int | None) -> list[di
 def cmd_prepare(args: argparse.Namespace) -> None:
     prompts = [get_answer_prompt(v) for v in args.versions.split(",")]
     corpus = load_corpus(args.transcripts, args.slides)
-    questions = select_questions(read_jsonl(args.questions), args.label, args.limit)
+    if args.service_results:
+        questions = service_questions(read_jsonl(args.questions), args.service_results, args.service_export, corpus)
+    else:
+        questions = select_questions(read_jsonl(args.questions), args.label, args.limit)
     requests, index = [], {}
     for n, q in enumerate(questions):
         evidence = evidence_items(q, corpus)
@@ -316,8 +362,13 @@ def main(argv: list[str] | None = None) -> None:
     sub = parser.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("prepare", help="요청 파일 · 근거 파일만 만든다(비용 없음)")
     p.add_argument("--questions", required=True, type=Path, help="validation.jsonl · test.jsonl")
-    p.add_argument("--transcripts", required=True, type=Path, help="발화 조각 JSONL 폴더(evidence_id · start_ms)")
-    p.add_argument("--slides", required=True, type=Path, help="교안 조각 JSONL 폴더(source_key · page_no)")
+    p.add_argument("--transcripts", required=True, type=Path, nargs="+",
+                   help="발화 조각 JSONL 폴더 · 파일(evidence_id · start_ms)")
+    p.add_argument("--slides", required=True, type=Path, nargs="+",
+                   help="교안 조각 JSONL 폴더 · 파일(source_key · page_no)")
+    p.add_argument("--service-results", type=Path,
+                   help="서비스 측정 results.jsonl: AI가 답한 질문만, 서비스가 넘긴 근거로(--service-export 필요)")
+    p.add_argument("--service-export", type=Path, help="백엔드 내보내기 폴더(decisions.jsonl · chunks.jsonl)")
     p.add_argument("--versions", default="answer-v1,answer-v2")
     p.add_argument("--label", default="ANSWERABLE")
     p.add_argument("--limit", type=int, help="고정 시드로 N개만")
