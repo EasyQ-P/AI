@@ -114,23 +114,27 @@ _EVIDENCE_FORMATS = {"v1": _evidence_v1, "v2": _evidence_v2, "v3": _evidence_v3}
 def expand_with_neighbors(selected: Sequence[str], prev_of: Callable[[str], Optional[str]],
                           next_of: Callable[[str], Optional[str]]) -> list[tuple[str, str]]:
     """answer-v3 근거 목록: 고른 조각마다 앞 조각(끝부분) · 조각 · 뒤 조각(앞부분)을 읽는 순서로 → [(조각 ID, part)].
-    앞뒤 조각이 이미 들어갔거나 고른 조각이면 다시 넣지 않는다(고른 조각은 전체로 들어간다).
-    part: "" 조각 전체 · "end" 앞 조각의 끝 CONTEXT_CHARS자 · "start" 뒤 조각의 앞 CONTEXT_CHARS자."""
+    part: "" 조각 전체 · "end" 앞 조각의 끝 CONTEXT_CHARS자 · "start" 뒤 조각의 앞 CONTEXT_CHARS자.
+    같은 (조각, part)는 한 번만 넣는다. 고른 조각 A · C 사이의 B는 A 뒤("start")와 C 앞("end") 둘 다 들어가
+    v1 · v2가 받는 앞뒤 문맥과 같아진다. 고른 조각은 앞뒤 조각으로 다시 넣지 않는다(전체로 들어간다)."""
     chosen = set(selected)
     seen: set = set()
     out: list[tuple[str, str]] = []
+
+    def add(cid: str, part: str) -> None:
+        if (cid, part) not in seen:
+            out.append((cid, part))
+            seen.add((cid, part))
+
     for cid in selected:
-        if cid in seen:
+        if (cid, "") in seen:
             continue
         prev, nxt = prev_of(cid), next_of(cid)
-        if prev and prev not in chosen and prev not in seen:
-            out.append((prev, "end"))
-            seen.add(prev)
-        out.append((cid, ""))
-        seen.add(cid)
-        if nxt and nxt not in chosen and nxt not in seen:
-            out.append((nxt, "start"))
-            seen.add(nxt)
+        if prev and prev not in chosen:
+            add(prev, "end")
+        add(cid, "")
+        if nxt and nxt not in chosen:
+            add(nxt, "start")
     return out
 
 

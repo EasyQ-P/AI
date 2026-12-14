@@ -208,31 +208,38 @@ def custom_id(version: str, n: int) -> str:
 
 
 def service_questions(test_rows: list[dict], results_path: Path, export_dir: Path, corpus: Corpus) -> list[dict]:
-    """서비스 측정(results.jsonl)에서 AI가 답한 질문만, 서비스가 답변에 넘긴 근거 그대로(backend-export
-    decisions.jsonl selected_evidence_ids → chunks.jsonl). 서비스 조각은 PC 조각 파일과 강의 · 발화 시작 시각
-    (교안은 글)로 맞춘다. 앞뒤 문맥은 내보내기에 없어 PC 조각 파일로 다시 만든다."""
+    """서비스 측정(results.jsonl)에서 답변 생성까지 간 질문 전부(판정이 근거를 골라 넘긴 것: AI 답변 + 답변 단계
+    이관), 서비스가 넘긴 근거 그대로(backend-export decisions.jsonl selected_evidence_ids → chunks.jsonl).
+    v1이 답한 것만 고르면 v1에 유리한 표본이 되므로 답변 단계 이관도 넣는다.
+    서비스 조각은 PC 조각 파일과 강의 · 발화 시작 시각(교안은 글)로 맞추고, 같은 키가 둘 이상이면 멈춘다.
+    앞뒤 문맥은 내보내기에 없어 PC 조각 파일로 다시 만든다."""
     if any(r.get("source") == "AIHUB" for r in test_rows):
         raise SystemExit("AI Hub 행이 있어 외부 API로 보내지 않습니다")
     tests = {r["eval_question_id"]: r for r in test_rows}
     decisions = {d["question_id"]: d for d in read_jsonl(export_dir / "decisions.jsonl")}
     chunks = {c["chunk_id"]: c for c in read_jsonl(export_dir / "chunks.jsonl")}
-    by_start = {(c["lecture_id"], c["start_ms"]): cid for cid, c in corpus.by_id.items()
-                if c["source_type"] == "TRANSCRIPT"}
-    by_text = {(c["lecture_id"], c["text"].strip()): cid for cid, c in corpus.by_id.items()
-               if c["source_type"] == "DOCUMENT"}
+    by_start: dict = {}
+    by_text: dict = {}
+    for cid, c in corpus.by_id.items():
+        if c["source_type"] == "TRANSCRIPT":
+            by_start.setdefault((c["lecture_id"], c["start_ms"]), []).append(cid)
+        else:
+            by_text.setdefault((c["lecture_id"], c["text"].strip()), []).append(cid)
     out = []
     for r in read_jsonl(results_path):
-        if r.get("outcome") != "AI_ANSWERED":
+        decision = decisions.get(r["question_id"])
+        selected = (decision or {}).get("decision_snapshot", {}).get("selected_evidence_ids") or []
+        if not selected:   # 판정에서 바로 이관(LOW_CONFIDENCE 등): 답변 프롬프트와 무관
             continue
         ids = []
-        for sid in decisions[r["question_id"]]["decision_snapshot"]["selected_evidence_ids"]:
+        for sid in selected:
             c = chunks[sid]
             key = (r["lecture_id"], c["start_ms"]) if c["source_type"] == "TRANSCRIPT" else \
                 (r["lecture_id"], c["content"].strip())
-            cid = (by_start if c["source_type"] == "TRANSCRIPT" else by_text).get(key)
-            if cid is None or corpus.by_id[cid]["text"].strip() != c["content"].strip():
-                raise SystemExit(f"서비스 조각을 조각 파일에서 못 찾음: {sid}")
-            ids.append(cid)
+            found = (by_start if c["source_type"] == "TRANSCRIPT" else by_text).get(key) or []
+            if len(found) != 1 or corpus.by_id[found[0]]["text"].strip() != c["content"].strip():
+                raise SystemExit(f"서비스 조각을 조각 파일에서 하나로 못 찾음({len(found)}개): {sid}")
+            ids.append(found[0])
         t = tests[r["eval_question_id"]]
         out.append({**t, "service_evidence_ids": ids})
     return sorted(out, key=lambda q: q["eval_question_id"])
@@ -367,7 +374,7 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--slides", required=True, type=Path, nargs="+",
                    help="교안 조각 JSONL 폴더 · 파일(source_key · page_no)")
     p.add_argument("--service-results", type=Path,
-                   help="서비스 측정 results.jsonl: AI가 답한 질문만, 서비스가 넘긴 근거로(--service-export 필요)")
+                   help="서비스 측정 results.jsonl: 답변 생성까지 간 질문, 서비스가 넘긴 근거로(--service-export 필요)")
     p.add_argument("--service-export", type=Path, help="백엔드 내보내기 폴더(decisions.jsonl · chunks.jsonl)")
     p.add_argument("--versions", default="answer-v1,answer-v2")
     p.add_argument("--label", default="ANSWERABLE")

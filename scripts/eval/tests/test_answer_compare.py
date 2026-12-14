@@ -142,12 +142,29 @@ def test_service_questions_use_selected_evidence(tmp_path):
         {"chunk_id": "s-t2", "source_type": "TRANSCRIPT", "start_ms": 20_000, "content": "둘"},
         {"chunk_id": "s-d1", "source_type": "DOCUMENT", "start_ms": None, "content": "힙은 트리 "}])
     ac.write_jsonl(exp / "decisions.jsonl", [
-        {"question_id": "u1", "decision_snapshot": {"selected_evidence_ids": ["s-d1", "s-t2"]}}])
+        {"question_id": "u1", "decision_snapshot": {"selected_evidence_ids": ["s-d1", "s-t2"]}},
+        {"question_id": "u2", "decision_snapshot": {"selected_evidence_ids": []}},
+        {"question_id": "u3", "decision_snapshot": {"selected_evidence_ids": ["s-t2"]}}])
     res = tmp_path / "results.jsonl"
-    ac.write_jsonl(res, [{"question_id": "u1", "eval_question_id": "q1", "lecture_id": "L1", "outcome": "AI_ANSWERED"},
-                         {"question_id": "u2", "eval_question_id": "q2", "lecture_id": "L1", "outcome": "ESCALATED"}])
-    tests = [{"eval_question_id": "q1", "lecture_id": "L1", "label": "ANSWERABLE", "question_text": "힙?"},
-             {"eval_question_id": "q2", "lecture_id": "L1", "label": "ANSWERABLE", "question_text": "?"}]
+    ac.write_jsonl(res, [
+        {"question_id": "u1", "eval_question_id": "q1", "lecture_id": "L1", "outcome": "AI_ANSWERED"},
+        {"question_id": "u2", "eval_question_id": "q2", "lecture_id": "L1", "outcome": "ESCALATED"},   # 판정 이관
+        {"question_id": "u3", "eval_question_id": "q3", "lecture_id": "L1", "outcome": "ESCALATED"}])  # 답변 단계 이관
+    tests = [{"eval_question_id": q, "lecture_id": "L1", "label": "ANSWERABLE", "question_text": "?"}
+             for q in ("q1", "q2", "q3")]
     qs = ac.service_questions(tests, res, exp, corpus)
-    assert [q["eval_question_id"] for q in qs] == ["q1"]
+    assert [q["eval_question_id"] for q in qs] == ["q1", "q3"]
     assert [e["chunk_id"] for e in ac.evidence_items(qs[0], corpus)] == ["L1_D1_1_1", "L1_T0002"]
+
+
+def test_service_questions_stop_on_ambiguous_slide_text(tmp_path):
+    corpus = ac.Corpus([], [slide(1, 1, "같은 글"), slide(2, 1, "같은 글")])
+    exp = tmp_path / "export"
+    ac.write_jsonl(exp / "chunks.jsonl", [{"chunk_id": "s1", "source_type": "DOCUMENT", "start_ms": None,
+                                           "content": "같은 글"}])
+    ac.write_jsonl(exp / "decisions.jsonl", [{"question_id": "u1",
+                                              "decision_snapshot": {"selected_evidence_ids": ["s1"]}}])
+    res = tmp_path / "results.jsonl"
+    ac.write_jsonl(res, [{"question_id": "u1", "eval_question_id": "q1", "lecture_id": "L1", "outcome": "AI_ANSWERED"}])
+    with pytest.raises(SystemExit):
+        ac.service_questions([{"eval_question_id": "q1", "lecture_id": "L1", "label": "ANSWERABLE"}], res, exp, corpus)
