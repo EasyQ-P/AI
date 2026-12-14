@@ -154,7 +154,8 @@ ANSWER_V2 = AnswerPrompt(
         "Write the answer\n"
         "- From the next line, write 1 to 4 sentences in Korean.\n"
         "- Answer the question directly in the first sentence.\n"
-        "- End every sentence with the number of the evidence it comes from, like [1], or [1][3] for two.\n"
+        "- End every sentence with the number of the evidence it comes from, placed before the final period: "
+        '"…예요 [1]." or "…예요 [1][3]." for two. Never put the number after the period.\n'
         "- Use a friendly polite tone ending in 요 (해요체), as if the lecturer were explaining briefly. Do not write "
         'phrases like "근거에 따르면", "~라고 설명됩니다" or "자료에서는".\n'
         "- Do not repeat the same point.\n"
