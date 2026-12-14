@@ -207,7 +207,8 @@ def custom_id(version: str, n: int) -> str:
     return f"{version}__{n:04d}"
 
 
-def service_questions(test_rows: list[dict], results_path: Path, export_dir: Path, corpus: Corpus) -> list[dict]:
+def service_questions(test_rows: list[dict], results_path: Path, export_dir: Path, corpus: Corpus,
+                      skip_ambiguous: bool = False) -> list[dict]:
     """서비스 측정(results.jsonl)에서 답변 생성까지 간 질문 전부(판정이 근거를 골라 넘긴 것: AI 답변 + 답변 단계
     이관), 서비스가 넘긴 근거 그대로(backend-export decisions.jsonl selected_evidence_ids → chunks.jsonl).
     v1이 답한 것만 고르면 v1에 유리한 표본이 되므로 답변 단계 이관도 넣는다.
@@ -225,23 +226,31 @@ def service_questions(test_rows: list[dict], results_path: Path, export_dir: Pat
             by_start.setdefault((c["lecture_id"], c["start_ms"]), []).append(cid)
         else:
             by_text.setdefault((c["lecture_id"], c["text"].strip()), []).append(cid)
-    out = []
+    out, skipped = [], 0
     for r in read_jsonl(results_path):
         decision = decisions.get(r["question_id"])
         selected = (decision or {}).get("decision_snapshot", {}).get("selected_evidence_ids") or []
         if not selected:   # 판정에서 바로 이관(LOW_CONFIDENCE 등): 답변 프롬프트와 무관
             continue
-        ids = []
+        ids: list[str] | None = []
         for sid in selected:
             c = chunks[sid]
             key = (r["lecture_id"], c["start_ms"]) if c["source_type"] == "TRANSCRIPT" else \
                 (r["lecture_id"], c["content"].strip())
             found = (by_start if c["source_type"] == "TRANSCRIPT" else by_text).get(key) or []
+            if len(found) > 1 and skip_ambiguous:
+                ids = None
+                break
             if len(found) != 1 or corpus.by_id[found[0]]["text"].strip() != c["content"].strip():
                 raise SystemExit(f"서비스 조각을 조각 파일에서 하나로 못 찾음({len(found)}개): {sid}")
             ids.append(found[0])
+        if ids is None:
+            skipped += 1
+            continue
         t = tests[r["eval_question_id"]]
         out.append({**t, "service_evidence_ids": ids})
+    if skipped:
+        print(f"같은 글 조각이 여럿이라 뺀 질문 {skipped}개")
     return sorted(out, key=lambda q: q["eval_question_id"])
 
 
@@ -260,7 +269,8 @@ def cmd_prepare(args: argparse.Namespace) -> None:
     prompts = [get_answer_prompt(v) for v in args.versions.split(",")]
     corpus = load_corpus(args.transcripts, args.slides)
     if args.service_results:
-        questions = service_questions(read_jsonl(args.questions), args.service_results, args.service_export, corpus)
+        questions = service_questions(read_jsonl(args.questions), args.service_results, args.service_export, corpus,
+                                      args.skip_ambiguous)
     else:
         questions = select_questions(read_jsonl(args.questions), args.label, args.limit)
     requests, index = [], {}
@@ -376,6 +386,8 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--service-results", type=Path,
                    help="서비스 측정 results.jsonl: 답변 생성까지 간 질문, 서비스가 넘긴 근거로(--service-export 필요)")
     p.add_argument("--service-export", type=Path, help="백엔드 내보내기 폴더(decisions.jsonl · chunks.jsonl)")
+    p.add_argument("--skip-ambiguous", action="store_true",
+                   help="같은 글 조각이 여럿이라 위치를 못 정하는 질문은 멈추지 않고 뺀다(뺀 개수 출력)")
     p.add_argument("--versions", default="answer-v1,answer-v2")
     p.add_argument("--label", default="ANSWERABLE")
     p.add_argument("--limit", type=int, help="고정 시드로 N개만")
