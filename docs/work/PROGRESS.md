@@ -219,13 +219,16 @@ A-3 검수(엄윤종) → 엄윤종 최종 데이터셋 ┐
 - 서버 관리자(11/26 문의): 로컬 API 상시 실행, SQLite 파일, 강연 중 GPU 0번 사용 — **모두 가능 답변(최의찬 기억, 원문 미확인, 12/3 기록)**. (`/data` 없음 → `DATA_ROOT=/home/t26112/easyq-data`로 확정, design-changes 4번)
 
 ## 다음 할 일
-- **12/14 답변 프롬프트 v2(근거 충실도 76.9% → 95%)** — 브랜치 `feature/answer-prompt-v2`(PR 전, Claude)
+- **12/14 답변 프롬프트 v2 · v3(근거 충실도 76.9% → 95%)** — 브랜치 `feature/answer-prompt-v2`(Claude)
   - 원인(엄윤종 9.1 측정): 서비스가 인용 조각 앞뒤 300자를 같이 주는데 인용은 가운데 조각만 → 문맥 내용이 "근거 없음". 문맥 포함 97.5%
   - [x] `retrieval.prompts` answer-v1(백엔드 qa.py ANSWER_SYSTEM · 입력 형식 그대로) · answer-v2(사용자와 확정: 사실은 `<evidence>` 본문만 · 충분 기준 · 문장마다 인용 · 해요체 · STT는 교안 표기만 · 핵심이 빠지면 INSUFFICIENT), `get_answer_prompt`, retrieval 0.3.0. 프롬프트 전체 정리: `docs/work/prompts-current-1214.md`(main 작업 폴더, 커밋 안 함)
   - [x] `scripts/eval/answer_compare.py` prepare · submit · collect: 같은 질문 · 같은 근거(정답 근거 + 검색 순위로 5개, 앞뒤 300자)로 버전별 Sonnet 배치 → 서비스와 같은 후처리 → 엄윤종 `faithfulness.py` 입력(results.jsonl · 근거 파일). 채점 스크립트 dry-run으로 근거 120/120 찾음
-  - [ ] 검증셋 30개(val30, 요청 60개, 프롬프트 26만 자, 예상 배치 $0.5 이하) 제출 — **비용 승인 필요**. 채점은 faithfulness.py(Haiku, 거의 0)
-  - [ ] 결과 보고 v2 다듬기(최대 2번) → 시험 A 99개 비교(엄윤종 PC 파일 필요: results.jsonl · 한국어 교안 조각 · 발화) → Codex 검토 · PR → 백엔드 qa.py가 `get_answer_prompt` 쓰게(백엔드 PR) → 서비스 재측정으로 9.1 공식 수치
-  - 같이 볼 것: 처리율(INSUFFICIENT 증가). 화면의 `[1]` 표시(칩에 번호 없음)는 프론트 · 백엔드 이슈로 따로
+  - [x] 검증셋 30개(정답 근거 있는 ANSWERABLE, 시드 42) — 근거 충실도(인용 조각만, faithfulness.py): **v1 89.1% · v2 90.7% · v3 95.0%**(문맥 포함 96.5 · 97.5 · 97.1), 답변 비율 96.7 · 100 · 96.7%. 비용 합계 약 $0.7
+    - v2(문맥은 읽기만)로는 문맥 내용이 계속 섞임(근거 없음 14개 중 11개가 문맥) → **answer-v3**: 앞뒤 조각 300자를 번호 붙은 근거로 넘겨 인용 가능(`expand_with_neighbors`). 근거 없음 16 → 7개, 인용 50개 중 8개가 앞뒤 조각. 측정 기준은 그대로
+    - v2 첫 실행은 인용을 마침표 뒤에 붙여("~예요. [1]") 서비스 문장 자르기와 어긋남 → 마침표 앞으로 고침
+  - [ ] 시험 A 99개 v1 · v3 비교(엄윤종에게 파일 요청함: results.jsonl · --test · --transcript · --slides · 질문별 근거 목록) → Codex 검토
+  - [ ] **설계 변경 필요(design-changes에 적고 결정)**: v3는 답변에 넘기는 근거가 5개를 넘고(평균 11.6개, 앞뒤 조각 포함) 앞뒤 조각도 `answer_citations`가 될 수 있음 → 백엔드 qa.py가 `get_answer_prompt("answer-v3")` · 앞뒤 조각 인용 저장(백엔드 PR) → 서비스 재측정으로 9.1 공식 수치
+  - 화면의 `[1]` 표시: 프론트에서 지우기로(브랜치 `fix/hide-citation-numbers`, 프론트 레포 쓰기 권한 없어 push 못 함)
 - **12/3 학과 서버 학습 준비** — 브랜치 `feature/hf-compat-server`(PR 전)
   - 결정(최의찬): 학과 서버에 패키지를 직접 설치하지 않는다(`pip --target .pylib`도 안 함, 가이드: 가상환경 금지 · 관리자 요청). 서버 관리자 11/26 답변: 로컬 API 상시 실행 · SQLite 파일 · 강연 중 GPU 0번 모두 가능(최의찬 기억, 원문 미확인)
   - 서버 패키지(가이드 pip list + 12/3 확인): fastapi 0.110.1 · pydantic 2.6.4 · SQLAlchemy 2.0.29 · uvicorn 0.29.0 · torch 2.1.2 · numpy 1.26.2 · transformers 4.57.2 · tokenizers 0.22.1 · safetensors 0.4.3 · hub 0.36.0. **없음: pydantic-settings · alembic · Mako** → 12/3 관리자(전준혁)에게 2.2.1 · 1.14.1 · 1.3.12 요청(신규만, 기존 변경 없음). alembic 1.15+는 typing-extensions ≥4.12라 서버(4.9.0)와 안 맞아 1.14.1
