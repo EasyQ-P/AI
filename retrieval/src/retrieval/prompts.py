@@ -14,8 +14,9 @@
 import json
 import math
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from typing import Optional
 
 MAX_EVIDENCE = 5  # 답변에 쓰는 근거 수 최대 5 (ch04 4.3)
 
@@ -85,6 +86,7 @@ class AnswerEvidence:
     content: str
     before: str = ""
     after: str = ""
+    part: str = ""  # answer-v3: "" 조각 전체 · "end" 앞 조각의 끝부분 · "start" 뒤 조각의 앞부분
 
 
 def _evidence_v1(i: int, e: AnswerEvidence) -> str:
@@ -98,7 +100,41 @@ def _evidence_v2(i: int, e: AnswerEvidence) -> str:
             + f"<evidence>{e.content}</evidence>" + (f"\n<after>{e.after}</after>" if e.after else ""))
 
 
-_EVIDENCE_FORMATS = {"v1": _evidence_v1, "v2": _evidence_v2}
+_PART_NOTES = {"": "", "end": " (end part)", "start": " (start part)"}
+
+
+def _evidence_v3(i: int, e: AnswerEvidence) -> str:
+    kind = "SLIDE" if e.source_type == "DOCUMENT" else "TRANSCRIPT"
+    return f"[{i}] {kind} {e.label}{_PART_NOTES[e.part]}\n<evidence>{e.content}</evidence>"
+
+
+_EVIDENCE_FORMATS = {"v1": _evidence_v1, "v2": _evidence_v2, "v3": _evidence_v3}
+
+
+def expand_with_neighbors(selected: Sequence[str], prev_of: Callable[[str], Optional[str]],
+                          next_of: Callable[[str], Optional[str]]) -> list[tuple[str, str]]:
+    """answer-v3 근거 목록: 고른 조각마다 앞 조각(끝부분) · 조각 · 뒤 조각(앞부분)을 읽는 순서로 → [(조각 ID, part)].
+    앞뒤 조각이 이미 들어갔거나 고른 조각이면 다시 넣지 않는다(고른 조각은 전체로 들어간다).
+    part: "" 조각 전체 · "end" 앞 조각의 끝 CONTEXT_CHARS자 · "start" 뒤 조각의 앞 CONTEXT_CHARS자."""
+    chosen = set(selected)
+    seen: set = set()
+    out: list[tuple[str, str]] = []
+    for cid in selected:
+        if cid in seen:
+            continue
+        prev, nxt = prev_of(cid), next_of(cid)
+        if prev and prev not in chosen and prev not in seen:
+            out.append((prev, "end"))
+            seen.add(prev)
+        out.append((cid, ""))
+        seen.add(cid)
+        if nxt and nxt not in chosen and nxt not in seen:
+            out.append((nxt, "start"))
+            seen.add(nxt)
+    return out
+
+
+CONTEXT_CHARS = 300  # 앞뒤 조각에서 넘기는 글자 수(백엔드 qa.py context와 같음)
 
 
 @dataclass(frozen=True)
@@ -165,7 +201,45 @@ ANSWER_V2 = AnswerPrompt(
     evidence_format="v2",
 )
 
-ANSWER_PROMPTS: dict[str, AnswerPrompt] = {p.version: p for p in (ANSWER_V1, ANSWER_V2)}
+ANSWER_V3 = AnswerPrompt(
+    version="answer-v3",
+    # 12/14: v2(앞뒤 문맥은 읽기만)로도 문맥 내용이 답에 섞여 충실도가 그대로(검증 30개 89.1% → 90.7%).
+    # 앞뒤 조각을 번호 붙은 근거로 넘겨 인용할 수 있게 한다(expand_with_neighbors). 나머지 규칙은 v2와 같다.
+    system=(
+        "You answer an audience question during a live lecture, using only the lecture evidence given with it.\n"
+        "\n"
+        "How to read the evidence\n"
+        "- Each numbered item is a piece of the lecture inside <evidence>. Items marked (end part) or (start part) "
+        "are only the end or the start of the piece right before or after another item, so the pieces read in order.\n"
+        "- Take every fact in your answer from the items, and cite the item that contains it.\n"
+        "- TRANSCRIPT items come from speech recognition and may contain misheard words. When a SLIDE item writes "
+        "the same term, use the slide's spelling. Do not correct words in any other way. Leave out anything whose "
+        "meaning is unclear.\n"
+        "\n"
+        "Decide\n"
+        "- The first line is exactly one word: ANSWER or INSUFFICIENT.\n"
+        "- ANSWER: the items directly answer the core of the question.\n"
+        "- INSUFFICIENT: the items do not contain the answer; answering would need guessing; only part of the "
+        "question is covered and the missing part is essential (for example, a comparison where one side is "
+        "missing); the question asks for an opinion, evaluation or personal experience; or it is unrelated to the "
+        "lecture.\n"
+        "- After INSUFFICIENT, write nothing else.\n"
+        "\n"
+        "Write the answer\n"
+        "- From the next line, write 1 to 4 sentences in Korean.\n"
+        "- Answer the question directly in the first sentence.\n"
+        "- End every sentence with the number of the item it comes from, placed before the final period: "
+        '"…예요 [1]." or "…예요 [1][3]." for two. Never put the number after the period.\n'
+        "- Use a friendly polite tone ending in 요 (해요체), as if the lecturer were explaining briefly. Do not write "
+        'phrases like "근거에 따르면", "~라고 설명됩니다" or "자료에서는".\n'
+        "- Do not repeat the same point.\n"
+        "- Do not mention that something is missing from the evidence.\n"
+        "- Cite only listed numbers. Do not add facts or general knowledge that are not in the items."
+    ),
+    evidence_format="v3",
+)
+
+ANSWER_PROMPTS: dict[str, AnswerPrompt] = {p.version: p for p in (ANSWER_V1, ANSWER_V2, ANSWER_V3)}
 DEFAULT_ANSWER_VERSION = ANSWER_V1.version  # 서비스 기본. answer-v2는 측정 · 결정 뒤 바꾼다.
 
 

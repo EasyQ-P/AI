@@ -101,3 +101,32 @@ def test_unknown_answer_version_is_key_error():
     assert get_answer_prompt("answer-v2") is ANSWER_V2
     with pytest.raises(KeyError):
         get_answer_prompt("answer-v9")
+
+
+def test_expand_with_neighbors_orders_and_dedupes():
+    from retrieval.prompts import expand_with_neighbors
+
+    order = ["a", "b", "c", "d", "e", "f"]
+
+    def prev_of(c):
+        i = order.index(c)
+        return order[i - 1] if i > 0 else None
+
+    def next_of(c):
+        i = order.index(c)
+        return order[i + 1] if i + 1 < len(order) else None
+
+    # c · d · a를 고름 → b(끝) c d e(앞) a. a 뒤의 b는 이미 들어가 다시 넣지 않는다
+    assert expand_with_neighbors(["c", "d", "a"], prev_of, next_of) == [
+        ("b", "end"), ("c", ""), ("d", ""), ("e", "start"), ("a", "")]
+
+
+def test_answer_v3_marks_parts():
+    from retrieval.prompts import ANSWER_V3
+
+    items = [AnswerEvidence("TRANSCRIPT", "발화 0:50", "앞 조각 끝", part="end"),
+             AnswerEvidence("DOCUMENT", "교안 p.3", "힙은 트리예요.")]
+    assert ANSWER_V3.build("힙?", items) == (
+        "Question: 힙?\n\nEvidence:\n[1] TRANSCRIPT 발화 0:50 (end part)\n<evidence>앞 조각 끝</evidence>\n\n"
+        "[2] SLIDE 교안 p.3\n<evidence>힙은 트리예요.</evidence>")
+    assert get_answer_prompt("answer-v3") is ANSWER_V3

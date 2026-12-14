@@ -1,4 +1,4 @@
-"""답변 프롬프트 비교용 답변 만들기 (answer-v1 vs answer-v2) — 로컬 PC 전용.
+"""답변 프롬프트 비교용 답변 만들기 (answer-v1 · v2 · v3) — 로컬 PC 전용.
 
 근거 충실도(9.1 2))는 엄윤종 faithfulness.py가 채점한다. 이 스크립트는 그 채점 입력(results.jsonl)을 만든다:
 같은 질문 · 같은 근거로 프롬프트 버전마다 서비스와 같은 요청(Sonnet, max_tokens 1024, effort low)을 보내고,
@@ -6,6 +6,7 @@
 
 근거 고르기(서비스 판정의 근사): 정답 근거(gold) + 검색 순위가 높은 후보로 5개를 채워 검색 순위 순서로 둔다.
 앞뒤 문맥은 서비스 worker(qa.py context)처럼 같은 강의의 앞 · 뒤 조각에서 300자씩.
+answer-v3는 그 300자를 읽기 전용 문맥 대신 번호 붙은 근거로 넘긴다(인용 가능, evidence_items_v3).
 → 점수는 "v1 대비 v2" 비교용이다. 9.1 공식 수치는 서비스 재측정으로 낸다.
 
 AI Hub 행(source = AIHUB)이 하나라도 있으면 외부 API로 보내지 않고 멈춘다.
@@ -30,7 +31,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "retrieval" / "src"))
 
-from retrieval.prompts import AnswerEvidence, get_answer_prompt  # noqa: E402
+from retrieval.prompts import AnswerEvidence, expand_with_neighbors, get_answer_prompt  # noqa: E402
 
 LLM_MODEL = "claude-sonnet-5-5"
 MAX_TOKENS = 1024                   # 서비스와 같게(backend worker qa.py generate_answer)
@@ -87,6 +88,12 @@ class Corpus:
             self.order.setdefault((r["lecture_id"], "DOCUMENT"), []).append(cid)
         self.pos = {cid: i for ids in self.order.values() for i, cid in enumerate(ids)}
 
+    def neighbor(self, cid: str, step: int) -> str | None:
+        c = self.by_id[cid]
+        ids = self.order[(c["lecture_id"], c["source_type"])]
+        i = self.pos[cid] + step
+        return ids[i] if 0 <= i < len(ids) else None
+
     def context(self, cid: str) -> tuple[str, str]:
         c = self.by_id[cid]
         ids = self.order[(c["lecture_id"], c["source_type"])]
@@ -122,6 +129,28 @@ def evidence_items(row: dict, corpus: Corpus) -> list[dict]:
         items.append({**c, "label": location_label(c["source_type"], c["page_no"], c["start_ms"]),
                       "before": before, "after": after})
     return items
+
+
+def evidence_items_v3(items: list[dict], corpus: Corpus) -> list[dict]:
+    """answer-v3: 고른 근거 앞뒤 조각을 번호 붙은 근거로 펼친다. 앞 조각은 끝 300자, 뒤 조각은 앞 300자만 넘기고
+    인용되면 그 300자가 excerpt가 된다(채점은 인용한 글만 근거로 본다)."""
+    picked = {e["chunk_id"]: e for e in items}
+    out = []
+    for cid, part in expand_with_neighbors(list(picked), lambda c: corpus.neighbor(c, -1),
+                                           lambda c: corpus.neighbor(c, 1)):
+        if not part:
+            out.append({**picked[cid], "before": "", "after": "", "part": ""})
+            continue
+        c = corpus.by_id[cid]
+        text = c["text"][-CONTEXT_CHARS:] if part == "end" else c["text"][:CONTEXT_CHARS]
+        out.append({**c, "text": text, "label": location_label(c["source_type"], c["page_no"], c["start_ms"]),
+                    "before": "", "after": "", "part": part})
+    return out
+
+
+def evidence_for(info: dict, version: str) -> list[dict]:
+    """버전이 쓰는 근거 목록(인용 번호 = 이 목록의 순서)."""
+    return info["evidence_v3"] if get_answer_prompt(version).evidence_format == "v3" else info["evidence"]
 
 
 # ---- 서비스와 같은 후처리 --------------------------------------------------------------
@@ -184,9 +213,13 @@ def cmd_prepare(args: argparse.Namespace) -> None:
     requests, index = [], {}
     for n, q in enumerate(questions):
         evidence = evidence_items(q, corpus)
-        index[q["eval_question_id"]] = {"lecture_id": q["lecture_id"], "label": q["label"], "evidence": evidence}
-        ev = [AnswerEvidence(e["source_type"], e["label"], e["text"], e["before"], e["after"]) for e in evidence]
+        info = {"lecture_id": q["lecture_id"], "label": q["label"], "evidence": evidence}
+        if any(p.evidence_format == "v3" for p in prompts):
+            info["evidence_v3"] = evidence_items_v3(evidence, corpus)
+        index[q["eval_question_id"]] = info
         for p in prompts:
+            ev = [AnswerEvidence(e["source_type"], e["label"], e["text"], e["before"], e["after"], e.get("part", ""))
+                  for e in evidence_for(info, p.version)]
             requests.append({"custom_id": custom_id(p.version, n), "params": {
                 "model": args.model, "max_tokens": MAX_TOKENS, "system": p.system, "output_config": OUTPUT_CONFIG,
                 "messages": [{"role": "user", "content": p.build(q["question_text"], ev)}]}})
@@ -234,7 +267,7 @@ def summarize(meta: dict, results: dict[str, dict]) -> dict:
             r = results.get(custom_id(version, n)) or {"text": None, "stop_reason": "missing"}
             tokens[0] += r.get("input_tokens") or 0
             tokens[1] += r.get("output_tokens") or 0
-            res = postprocess(r["text"], r["stop_reason"], info["evidence"])
+            res = postprocess(r["text"], r["stop_reason"], evidence_for(info, version))
             key = res["outcome"] if res["outcome"] == "AI_ANSWERED" else res["reason"]
             counts[key] = counts.get(key, 0) + 1
             if res["outcome"] == "AI_ANSWERED":

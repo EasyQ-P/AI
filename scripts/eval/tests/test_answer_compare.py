@@ -111,3 +111,25 @@ def test_summarize_counts_and_writes_rows():
     assert s["counts"] == {"AI_ANSWERED": 1, "SECOND_STAGE_INSUFFICIENT": 1}
     assert s["answered_rate"] == 0.5 and s["sentence_citation_rate"] == 0.5
     assert s["cost_usd_batch"] == round((1000 * 2 + 100 * 10) / 1e6 / 2, 4)
+
+
+def test_prepare_v3_numbers_neighbor_pieces(tmp_path, corpus):
+    qs = tmp_path / "validation.jsonl"
+    ac.write_jsonl(qs, [question("q1", corpus=corpus)])
+    tdir, sdir = tmp_path / "t", tmp_path / "s"
+    ac.write_jsonl(tdir / "a.jsonl", [transcript(1, 10_000, "하나"), transcript(2, 20_000, "둘" * 400),
+                                      transcript(3, 30_000, "셋")])
+    ac.write_jsonl(sdir / "a.jsonl", [slide(1, 1, "표" * 400), slide(2, 1, "힙은 트리")])
+    out = tmp_path / "out"
+    ac.main(["prepare", "--questions", str(qs), "--transcripts", str(tdir), "--slides", str(sdir),
+             "--versions", "answer-v3", "--out-dir", str(out)])
+    ev = json.loads((out / "meta.json").read_text(encoding="utf-8"))["index"]["q1"]["evidence_v3"]
+    # 발화 1~3은 모두 고른 근거라 그대로, 교안 p.2 앞에 p.1 조각 끝 300자가 따로 번호를 받는다
+    assert [(e["chunk_id"], e["part"]) for e in ev] == [
+        ("L1_T0003", ""), ("L1_T0002", ""), ("L1_T0001", ""), ("L1_D1_1_1", "end"), ("L1_D1_2_1", "")]
+    assert ev[1]["text"] == "둘" * 400 and ev[3]["text"] == "표" * 300 and ev[3]["label"] == "교안 p.1"
+    content = ac.read_jsonl(out / "requests.jsonl")[0]["params"]["messages"][0]["content"]
+    assert "[4] SLIDE 교안 p.1 (end part)" in content and "<before>" not in content
+    # 인용 [4]는 앞 조각 300자를 excerpt로 저장한다
+    res = ac.postprocess("ANSWER\n표예요 [4].", "end_turn", ev)
+    assert res["citations"][0]["location_label"] == "교안 p.1" and res["citations"][0]["excerpt"] == "표" * 300
