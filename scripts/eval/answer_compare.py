@@ -1,0 +1,299 @@
+"""답변 프롬프트 비교용 답변 만들기 (answer-v1 vs answer-v2) — 로컬 PC 전용.
+
+근거 충실도(9.1 2))는 엄윤종 faithfulness.py가 채점한다. 이 스크립트는 그 채점 입력(results.jsonl)을 만든다:
+같은 질문 · 같은 근거로 프롬프트 버전마다 서비스와 같은 요청(Sonnet, max_tokens 1024, effort low)을 보내고,
+서비스와 같은 후처리(첫 줄 판정 · 4문장 · 없는 인용 번호 지움 · 유효 인용 0개면 이관)를 한다.
+
+근거 고르기(서비스 판정의 근사): 정답 근거(gold) + 검색 순위가 높은 후보로 5개를 채워 검색 순위 순서로 둔다.
+앞뒤 문맥은 서비스 worker(qa.py context)처럼 같은 강의의 앞 · 뒤 조각에서 300자씩.
+→ 점수는 "v1 대비 v2" 비교용이다. 9.1 공식 수치는 서비스 재측정으로 낸다.
+
+AI Hub 행(source = AIHUB)이 하나라도 있으면 외부 API로 보내지 않고 멈춘다.
+
+사용(키는 환경 변수 ANTHROPIC_API_KEY, 명령줄에 넣지 않는다):
+    uv run python scripts/eval/answer_compare.py prepare --questions data/local/ds-v2/validation.jsonl \
+        --transcripts data/raw/easyq_ai2_search_pack/index/transcripts \
+        --slides data/raw/easyq_ai2_search_pack/index/slides-v4 --limit 30 --out-dir data/local/answer-cmp/val30
+    uv run --with anthropic python scripts/eval/answer_compare.py submit --out-dir data/local/answer-cmp/val30
+    uv run --with anthropic python scripts/eval/answer_compare.py collect --out-dir data/local/answer-cmp/val30
+그 뒤 버전마다 faithfulness.py --results {out-dir}/{version}/results.jsonl --test {questions}
+    --transcript {out-dir}/corpus/transcript --slides {out-dir}/corpus/slides.jsonl --out {out-dir}/{version}/faith
+"""
+
+import argparse
+import json
+import random
+import re
+import sys
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / "retrieval" / "src"))
+
+from retrieval.prompts import AnswerEvidence, get_answer_prompt  # noqa: E402
+
+LLM_MODEL = "claude-sonnet-5-5"
+MAX_TOKENS = 1024                   # 서비스와 같게(backend worker qa.py generate_answer)
+OUTPUT_CONFIG = {"effort": "low"}   # 서비스와 같게(backend worker llm.py)
+TOP_K = 5
+CONTEXT_CHARS = 300
+MAX_SENTENCES = 4
+EXCERPT_LIMIT = 500
+PRICE_PER_MTOK = (2.0, 10.0)        # Sonnet 5.5 입력 · 출력, 배치는 절반
+SEED = 42
+
+
+def read_jsonl(path: Path) -> list[dict]:
+    with open(path, encoding="utf-8-sig") as fh:
+        return [json.loads(line) for line in fh if line.strip()]
+
+
+def write_jsonl(path: Path, rows) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w", encoding="utf-8", newline="\n") as fh:
+        for r in rows:
+            fh.write(json.dumps(r, ensure_ascii=False) + "\n")
+
+
+# ---- 근거 · 문맥 -----------------------------------------------------------------------
+
+
+def location_label(source_type: str, page_no, start_ms) -> str:
+    """backend easyq_common.candidates.location_label과 같은 규칙."""
+    if source_type == "DOCUMENT":
+        return f"교안 p.{page_no}"
+    seconds = int(start_ms or 0) // 1000
+    hours, rest = divmod(seconds, 3600)
+    return f"발화 {hours}:{rest // 60:02d}:{rest % 60:02d}" if hours else f"발화 {rest // 60}:{rest % 60:02d}"
+
+
+class Corpus:
+    """강의별 발화 · 교안 조각 순서. 발화는 start_ms 순(서비스와 같음), 교안은 쪽 · 조각 순."""
+
+    def __init__(self, transcript_rows: list[dict], slide_rows: list[dict]):
+        self.by_id: dict[str, dict] = {}
+        self.order: dict[tuple[str, str], list[str]] = {}
+        for r in sorted(transcript_rows, key=lambda r: (r["lecture_id"], r["start_ms"])):
+            cid = r["evidence_id"]
+            self.by_id[cid] = {"chunk_id": cid, "lecture_id": r["lecture_id"], "source_type": "TRANSCRIPT",
+                               "page_no": None, "start_ms": r["start_ms"], "chunk_index": r.get("chunk_index"),
+                               "text": r.get("evidence_text_ko") or ""}
+            self.order.setdefault((r["lecture_id"], "TRANSCRIPT"), []).append(cid)
+        for r in sorted(slide_rows, key=lambda r: (r["lecture_id"], r["page_no"], r["chunk_index"])):
+            cid = r["source_key"]
+            self.by_id[cid] = {"chunk_id": cid, "lecture_id": r["lecture_id"], "source_type": "DOCUMENT",
+                               "page_no": r["page_no"], "start_ms": None, "chunk_index": r["chunk_index"],
+                               "text": r.get("text") or ""}
+            self.order.setdefault((r["lecture_id"], "DOCUMENT"), []).append(cid)
+        self.pos = {cid: i for ids in self.order.values() for i, cid in enumerate(ids)}
+
+    def context(self, cid: str) -> tuple[str, str]:
+        c = self.by_id[cid]
+        ids = self.order[(c["lecture_id"], c["source_type"])]
+        i = self.pos[cid]
+        before = self.by_id[ids[i - 1]]["text"][-CONTEXT_CHARS:] if i > 0 else ""
+        after = self.by_id[ids[i + 1]]["text"][:CONTEXT_CHARS] if i + 1 < len(ids) else ""
+        return before, after
+
+
+def load_corpus(transcript_dir: Path, slide_dir: Path) -> Corpus:
+    transcripts = [r for p in sorted(transcript_dir.glob("*.jsonl")) for r in read_jsonl(p)]
+    slides = [r for p in sorted(slide_dir.glob("*.jsonl")) for r in read_jsonl(p)]
+    return Corpus(transcripts, slides)
+
+
+def pick_evidence(row: dict) -> list[str]:
+    """정답 근거 + 검색 순위 상위로 최대 5개, 검색 순위 순서."""
+    cands = sorted(row["candidates"], key=lambda c: c["rank"])
+    ids = [c["evidence_id"] for c in cands]
+    gold = [g for g in row.get("gold_evidence_ids") or [] if g in ids][:TOP_K]
+    chosen = list(dict.fromkeys(gold + ids))[:TOP_K]
+    return sorted(chosen, key=ids.index)
+
+
+def evidence_items(row: dict, corpus: Corpus) -> list[dict]:
+    texts = {c["evidence_id"]: c["evidence_text"] for c in row["candidates"]}
+    items = []
+    for cid in pick_evidence(row):
+        c = corpus.by_id[cid]
+        if c["text"] != texts[cid]:
+            raise SystemExit(f"후보 글이 조각 파일과 다름: {cid}")
+        before, after = corpus.context(cid)
+        items.append({**c, "label": location_label(c["source_type"], c["page_no"], c["start_ms"]),
+                      "before": before, "after": after})
+    return items
+
+
+# ---- 서비스와 같은 후처리 --------------------------------------------------------------
+
+
+def split_sentences(text: str) -> list[str]:
+    parts = re.split(r"(?<=[.!?。])\s+", text.strip())
+    return [p for p in parts if p.strip()]
+
+
+def postprocess(text: str | None, stop_reason: str | None, evidence: list[dict]) -> dict:
+    """backend qa.py generate_answer와 같은 규칙 → outcome · answer · citations."""
+    if text is None or stop_reason == "refusal":
+        return {"outcome": "ESCALATED", "reason": "PROVIDER_FAILURE"}
+    head = text.lstrip()
+    if head.upper().startswith("INSUFFICIENT"):
+        return {"outcome": "ESCALATED", "reason": "SECOND_STAGE_INSUFFICIENT"}
+    body = text.split("\n", 1)[1] if head.upper().startswith("ANSWER") and "\n" in text else text
+    answer = " ".join(split_sentences(body)[:MAX_SENTENCES]).strip()
+    cited = sorted({int(n) for n in re.findall(r"\[(\d+)\]", answer)})
+    valid = [n for n in cited if 1 <= n <= len(evidence)]
+    answer = re.sub(r"\[(\d+)\]", lambda m: m.group(0) if int(m.group(1)) in valid else "", answer).strip()
+    if not answer or not valid:
+        return {"outcome": "ESCALATED", "reason": "CITATION_INVALID"}
+    citations = [{"citation_no": n, "source_type": evidence[n - 1]["source_type"],
+                  "location_label": evidence[n - 1]["label"], "page_no": evidence[n - 1]["page_no"],
+                  "start_ms": evidence[n - 1]["start_ms"], "excerpt": evidence[n - 1]["text"][:EXCERPT_LIMIT]}
+                 for n in valid]
+    return {"outcome": "AI_ANSWERED", "answer": answer, "citations": citations}
+
+
+def sentence_citation_rate(answer: str) -> float:
+    sentences = split_sentences(answer)
+    return sum(bool(re.search(r"\[\d+\]", s)) for s in sentences) / len(sentences) if sentences else 0.0
+
+
+# ---- 명령 ------------------------------------------------------------------------------
+
+
+def select_questions(rows: list[dict], label: str, limit: int | None) -> list[dict]:
+    if any(r.get("source") == "AIHUB" for r in rows):
+        raise SystemExit("AI Hub 행이 있어 외부 API로 보내지 않습니다")
+    picked = [r for r in rows if r.get("label") == label and r.get("gold_in_candidates")]
+    picked.sort(key=lambda r: r["eval_question_id"])
+    if limit:
+        picked = random.Random(SEED).sample(picked, min(limit, len(picked)))
+        picked.sort(key=lambda r: r["eval_question_id"])
+    return picked
+
+
+def cmd_prepare(args: argparse.Namespace) -> None:
+    prompts = [get_answer_prompt(v) for v in args.versions.split(",")]
+    corpus = load_corpus(args.transcripts, args.slides)
+    questions = select_questions(read_jsonl(args.questions), args.label, args.limit)
+    requests, index = [], {}
+    for q in questions:
+        evidence = evidence_items(q, corpus)
+        index[q["eval_question_id"]] = {"lecture_id": q["lecture_id"], "label": q["label"], "evidence": evidence}
+        ev = [AnswerEvidence(e["source_type"], e["label"], e["text"], e["before"], e["after"]) for e in evidence]
+        for p in prompts:
+            requests.append({"custom_id": f"{p.version}__{q['eval_question_id']}", "params": {
+                "model": args.model, "max_tokens": MAX_TOKENS, "system": p.system, "output_config": OUTPUT_CONFIG,
+                "messages": [{"role": "user", "content": p.build(q["question_text"], ev)}]}})
+    out = args.out_dir
+    write_jsonl(out / "requests.jsonl", requests)
+    lectures = {q["lecture_id"] for q in questions}
+    # faithfulness.py가 읽는 근거 파일(발화 폴더 · 교안 파일): 이 질문들의 강의만
+    write_jsonl(out / "corpus" / "transcript" / "transcript.jsonl",
+                ({"lecture_id": c["lecture_id"], "seq": c["chunk_index"], "start_ms": c["start_ms"], "text": c["text"]}
+                 for c in corpus.by_id.values() if c["source_type"] == "TRANSCRIPT" and c["lecture_id"] in lectures))
+    write_jsonl(out / "corpus" / "slides.jsonl",
+                ({"lecture_id": c["lecture_id"], "page_no": c["page_no"], "chunk_index": c["chunk_index"],
+                  "text": c["text"]}
+                 for c in corpus.by_id.values() if c["source_type"] == "DOCUMENT" and c["lecture_id"] in lectures))
+    chars = sum(len(r["params"]["system"]) + len(r["params"]["messages"][0]["content"]) for r in requests)
+    meta = {"model": args.model, "versions": [p.version for p in prompts], "max_tokens": MAX_TOKENS,
+            "output_config": OUTPUT_CONFIG, "questions_file": str(args.questions), "label": args.label,
+            "limit": args.limit, "requests": len(requests), "prompt_chars": chars, "index": index}
+    (out / "meta.json").write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+    print(f"질문 {len(questions)} × 버전 {len(prompts)} = 요청 {len(requests)} (프롬프트 {chars:,}자) -> {out}"
+          " (아직 API 호출 없음)")
+
+
+def cmd_submit(args: argparse.Namespace) -> None:
+    import anthropic
+
+    meta_path = args.out_dir / "meta.json"
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    if meta.get("batch_id"):
+        raise SystemExit(f"이미 제출함: {meta['batch_id']} (다시 내려면 meta.json의 batch_id를 지운다)")
+    requests = read_jsonl(args.out_dir / "requests.jsonl")
+    batch = anthropic.Anthropic().messages.batches.create(requests=requests)
+    meta["batch_id"] = batch.id
+    meta_path.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+    print(f"batch {batch.id}: {batch.processing_status}, requests {len(requests)}")
+
+
+def summarize(meta: dict, results: dict[str, dict]) -> dict:
+    """결과 → 버전별 results.jsonl 행 · 집계. results: custom_id → {text, stop_reason, input_tokens, output_tokens}."""
+    out: dict = {"rows": {}, "summary": {}}
+    for version in meta["versions"]:
+        rows, counts, rates = [], {}, []
+        tokens = [0, 0]
+        for qid, info in meta["index"].items():
+            r = results.get(f"{version}__{qid}") or {"text": None, "stop_reason": "missing"}
+            tokens[0] += r.get("input_tokens") or 0
+            tokens[1] += r.get("output_tokens") or 0
+            res = postprocess(r["text"], r["stop_reason"], info["evidence"])
+            key = res["outcome"] if res["outcome"] == "AI_ANSWERED" else res["reason"]
+            counts[key] = counts.get(key, 0) + 1
+            if res["outcome"] == "AI_ANSWERED":
+                rates.append(sentence_citation_rate(res["answer"]))
+            rows.append({"eval_question_id": qid, "lecture_id": info["lecture_id"], "label": info["label"],
+                         "prompt_version": version, "raw": r["text"], **res})
+        n = len(meta["index"])
+        cost = (tokens[0] * PRICE_PER_MTOK[0] + tokens[1] * PRICE_PER_MTOK[1]) / 1_000_000 / 2   # 배치 절반
+        out["rows"][version] = rows
+        out["summary"][version] = {
+            "questions": n, "counts": counts,
+            "answered_rate": round(counts.get("AI_ANSWERED", 0) / n, 4) if n else None,
+            "sentence_citation_rate": round(sum(rates) / len(rates), 4) if rates else None,
+            "input_tokens": tokens[0], "output_tokens": tokens[1], "cost_usd_batch": round(cost, 4)}
+    return out
+
+
+def cmd_collect(args: argparse.Namespace) -> None:
+    import anthropic
+
+    meta = json.loads((args.out_dir / "meta.json").read_text(encoding="utf-8"))
+    client = anthropic.Anthropic()
+    batch = client.messages.batches.retrieve(meta["batch_id"])
+    if batch.processing_status != "ended":
+        print(f"batch {batch.id}: {batch.processing_status}, processing {batch.request_counts.processing}")
+        return
+    results: dict[str, dict] = {}
+    for item in client.messages.batches.results(batch.id):
+        if item.result.type == "succeeded":
+            m = item.result.message
+            results[item.custom_id] = {"text": "".join(b.text for b in m.content if b.type == "text"),
+                                       "stop_reason": m.stop_reason, "input_tokens": m.usage.input_tokens,
+                                       "output_tokens": m.usage.output_tokens}
+        else:
+            results[item.custom_id] = {"text": None, "stop_reason": item.result.type}
+    out = summarize(meta, results)
+    for version, rows in out["rows"].items():
+        write_jsonl(args.out_dir / version / "results.jsonl", rows)
+    (args.out_dir / "summary.json").write_text(json.dumps(out["summary"], ensure_ascii=False, indent=1),
+                                               encoding="utf-8")
+    print(json.dumps(out["summary"], ensure_ascii=False, indent=1))
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("prepare", help="요청 파일 · 근거 파일만 만든다(비용 없음)")
+    p.add_argument("--questions", required=True, type=Path, help="validation.jsonl · test.jsonl")
+    p.add_argument("--transcripts", required=True, type=Path, help="발화 조각 JSONL 폴더(evidence_id · start_ms)")
+    p.add_argument("--slides", required=True, type=Path, help="교안 조각 JSONL 폴더(source_key · page_no)")
+    p.add_argument("--versions", default="answer-v1,answer-v2")
+    p.add_argument("--label", default="ANSWERABLE")
+    p.add_argument("--limit", type=int, help="고정 시드로 N개만")
+    p.add_argument("--model", default=LLM_MODEL)
+    p.add_argument("--out-dir", required=True, type=Path)
+    p.set_defaults(func=cmd_prepare)
+    for name, func, help_text in (("submit", cmd_submit, "배치 제출(비용 발생)"),
+                                  ("collect", cmd_collect, "배치 결과 → 버전별 results.jsonl · summary.json")):
+        p = sub.add_parser(name, help=help_text)
+        p.add_argument("--out-dir", required=True, type=Path)
+        p.set_defaults(func=func)
+    args = parser.parse_args(argv)
+    args.func(args)
+
+
+if __name__ == "__main__":
+    main()
