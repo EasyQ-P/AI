@@ -244,7 +244,7 @@ ANSWER_V3 = AnswerPrompt(
 )
 
 ANSWER_PROMPTS: dict[str, AnswerPrompt] = {p.version: p for p in (ANSWER_V1, ANSWER_V2, ANSWER_V3)}
-DEFAULT_ANSWER_VERSION = ANSWER_V1.version  # 서비스 기본. answer-v2는 측정 · 결정 뒤 바꾼다.
+DEFAULT_ANSWER_VERSION = ANSWER_V3.version  # 서비스 기본(design-changes 23번, 12/15).
 
 
 def get_answer_prompt(version: str) -> AnswerPrompt:

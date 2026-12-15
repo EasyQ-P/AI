@@ -63,7 +63,7 @@ TALK = AnswerEvidence("TRANSCRIPT", "발화 1:05", "힙 정렬은 n log n이에�
 
 def test_answer_v1_text_is_frozen():
     # 백엔드 qa.py ANSWER_SYSTEM(2026-12-14 main)과 같아야 한다.
-    assert DEFAULT_ANSWER_VERSION == "answer-v1"
+    assert DEFAULT_ANSWER_VERSION == "answer-v3"
     assert ANSWER_V1.system == (
         "You answer a student question during a live lecture using ONLY the numbered evidence. "
         "First line: exactly ANSWER if the evidence is sufficient, otherwise exactly INSUFFICIENT and nothing else. "
