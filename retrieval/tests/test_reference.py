@@ -11,5 +11,5 @@ def test_pointing_words_and_bare_variables_are_caught():
 def test_named_questions_are_not_caught():
     for q in ("malloc이 뭐예요?", "목차 알려 주세요", "퀵 정렬의 시간 복잡도는?", "LLVM IR은 어떤 도구로 봐요",
               "힙에 잡은 메모리를 해제하지 않으면 어떻게 돼요", "p.12 내용 요약해 주세요", "이진 탐색은 언제 써요?",
-              "O(n log n)이 무슨 뜻이에요"):
+              "O(n log n)이 무슨 뜻이에요", "C는 메모리를 어떻게 다뤄요?", "R을 쓰면 뭐가 좋아요"):
         assert not points_without_name(q), q
