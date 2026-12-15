@@ -16,7 +16,7 @@ def test_named_questions_are_not_caught():
 
 
 # ---- 설계 변경 28: 제목으로 가리키는 질문 ----
-from retrieval.reference import request_cores, title_lines, title_reference  # noqa: E402
+from retrieval.reference import request_cores, title_lines, title_pages, title_reference  # noqa: E402
 
 DECK = {
     (1, 1): "EasyQ\n강연 중 질문에 AI가 답하는 서비스\n02 프로젝트 개발",
@@ -75,3 +75,14 @@ def test_title_reference_pdf_blocks_joined_by_newline():
     pdf = {p: f"6.172 Performance Engineering\n{t}\n본문 {p}" for p, t in titles}
     assert title_reference("Loop Tiling 설명해줘", pdf) == 2
     assert title_reference("6.172 Performance Engineering 설명해줘", pdf) is None
+
+
+def test_title_pages_returns_every_page_of_a_title_that_continues():
+    deck = {1: "목차\n문제 정의\n해결", 2: "문제 정의\n질문이 부담스럽다",
+            3: "문제 정의\n수업을 놓친다", 4: "해결\n두 번 확인"}
+    assert title_pages("문제 정의 설명해줘", deck) == [2, 3]
+    assert title_reference("문제 정의 설명해줘", deck) is None       # 하나만 고르는 함수는 그대로
+    assert title_pages("해결 설명해줘", deck) == [4]
+    assert title_pages("실시간 설명해줘", deck) == []
+    deck[5] = "문제 정의\n세 번째"
+    assert title_pages("문제 정의 설명해줘", deck) == []               # 3쪽 이상: 머리글로 본다
