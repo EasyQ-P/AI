@@ -137,9 +137,9 @@ def test_switch_rollback_and_compare(reg):
                          "llm_prompt_version": "llm-only-v1"}
     assert inference.calls[-1][0] == "check" and inference.calls[-1][1]["model_version"] == "judge-v1"
     assert client.get("/api/v1/deployment", headers=KEY).json()["data"]["serving_version"] == "judge-v1"
-    # 서빙한 적 있는 버전은 전환 대신 롤백
+    # 서빙 중인 버전을 다시 보내면 τ 변경으로 본다: 사유가 없으면 603
     assert client.put("/api/v1/deployment", headers=KEY,
-                      json={"model_version": "judge-v1"}).json()["result_code"] == 610
+                      json={"model_version": "judge-v1"}).json()["result_code"] == 603
 
     # judge-v2: AUC가 낮아 배포 불가(등록은 됨)
     weaker = {**GOOD, "roc_auc": {"value": 0.86}}
@@ -220,3 +220,41 @@ def test_reevaluated_export_counts_test_use_once_and_registers_once(reg):
 def test_rollback_previous_without_history_is_610(reg):
     client, *_ = reg
     assert client.post("/api/v1/rollbacks", headers=KEY, json={"target": "previous"}).json()["result_code"] == 610
+
+
+def test_change_threshold_of_serving_version(reg):
+    """design-changes 22번: 서빙 중인 버전의 τ만 바꾼다(비교 · 적재 점검 없음). 빼면 평가 τ로 되돌린다."""
+    client, factory, inference, tmp_path = reg
+    register(client, add_evaluation(factory, tmp_path, 1))
+    register(client, add_evaluation(factory, tmp_path, 2, {**GOOD, "roc_auc": {"value": 0.93}}))
+    client.put("/api/v1/deployment", headers=KEY, json={"model_version": "judge-v1"})
+    client.put("/api/v1/deployment", headers=KEY, json={"model_version": "judge-v2"})
+    checks = len(inference.calls)
+
+    r = client.put("/api/v1/deployment", headers=KEY,
+                   json={"model_version": "judge-v2", "threshold": 0.5, "reason": "시스템 오답률 기준"}).json()
+    assert r["result_code"] == 200, r
+    assert r["data"]["threshold"] == 0.5 and r["data"]["serving_version"] == "judge-v2"
+    assert r["data"]["previous_version"] == "judge-v1" and r["data"]["llm_only_threshold"] == 70.0
+    assert len(inference.calls) == checks  # 같은 가중치라 8001 점검을 하지 않는다
+    assert client.get("/api/v1/deployment", headers=KEY).json()["data"]["threshold"] == 0.5
+
+    # 범위 밖 · 사유 없음 · 서빙 중이 아닌 버전에 τ
+    assert client.put("/api/v1/deployment", headers=KEY, json={
+        "model_version": "judge-v2", "threshold": 1.5, "reason": "x"}).json()["result_code"] == 603
+    assert client.put("/api/v1/deployment", headers=KEY, json={
+        "model_version": "judge-v2", "threshold": 0.6, "reason": " "}).json()["result_code"] == 603
+    assert client.put("/api/v1/deployment", headers=KEY, json={
+        "model_version": "judge-v1", "threshold": 0.6, "reason": "x"}).json()["result_code"] == 610
+
+    # threshold를 빼면 평가 τ로 되돌린다
+    r = client.put("/api/v1/deployment", headers=KEY,
+                   json={"model_version": "judge-v2", "reason": "되돌림"}).json()
+    assert r["data"]["threshold"] == pytest.approx(0.82) and r["data"]["previous_version"] == "judge-v1"
+    # 롤백은 그 버전 평가 τ를 쓴다
+    r = client.post("/api/v1/rollbacks", headers=KEY, json={"target": "previous"}).json()
+    assert r["data"]["serving_version"] == "judge-v1" and r["data"]["threshold"] == 0.81
+    with factory() as session:
+        rows = session.query(RegDeployment).order_by(RegDeployment.deployment_seq).all()
+        assert [(d.operation, round(d.threshold, 2)) for d in rows] == [
+            ("SWITCH", 0.81), ("SWITCH", 0.82), ("SWITCH", 0.5), ("SWITCH", 0.82), ("ROLLBACK", 0.81)]
