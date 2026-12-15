@@ -41,6 +41,7 @@ def test_request_cores_strip_request_and_fillers():
 def test_title_lines_numbering_kept_for_real_titles():
     assert title_lines("01 프로젝트 개요\n1. 문제 정의\n3D 프린팅") == ["프로젝트개요", "문제정의", "3d프린팅"]
     assert title_lines("2024 트렌드") == ["2024트렌드"]
+    assert title_lines("10\n요약") == [None, "요약"]
     assert title_lines("6.172 강의") == ["6172강의"]
     assert title_lines("1.개요\n2) 방법") == ["개요", "방법"]
     assert title_lines("가\n" + "아주 긴 문장 " * 10) == [None, None]

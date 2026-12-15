@@ -87,7 +87,8 @@ def title_lines(first_chunk_text: str) -> list:
     out = []
     for line in lines:
         norm = _norm(_NUMBERING.sub("", line, count=1))
-        out.append(norm if 2 <= len(norm) <= TITLE_MAX_CHARS else None)
+        # 숫자만 있는 줄(쪽 번호 "10")은 제목이 아니다.
+        out.append(norm if 2 <= len(norm) <= TITLE_MAX_CHARS and not norm.isdigit() else None)
     return out
 
 
