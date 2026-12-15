@@ -131,3 +131,17 @@ def test_answer_v3_marks_parts():
         "Question: 힙?\n\nEvidence:\n[1] TRANSCRIPT 발화 0:50 (end part)\n<evidence>앞 조각 끝</evidence>\n\n"
         "[2] SLIDE 교안 p.3\n<evidence>힙은 트리예요.</evidence>")
     assert get_answer_prompt("answer-v3") is ANSWER_V3
+
+
+def test_answer_v4_marks_on_screen_items_and_adds_one_reading_rule():
+    from retrieval.prompts import ANSWER_V3, ANSWER_V4
+
+    items = [AnswerEvidence("DOCUMENT", "교안 p.7", "for 반복문", on_screen=True),
+             AnswerEvidence("DOCUMENT", "교안 p.3", "힙은 트리예요.")]
+    assert ANSWER_V4.build("이 루프는?", items) == (
+        "Question: 이 루프는?\n\nEvidence:\n[1] SLIDE 교안 p.7 (shown when asked)\n<evidence>for 반복문</evidence>\n\n"
+        "[2] SLIDE 교안 p.3\n<evidence>힙은 트리예요.</evidence>")
+    # 표시가 없으면 근거 형식은 v3와 같다
+    assert ANSWER_V4.build("힙?", items[1:]) == ANSWER_V3.build("힙?", items[1:])
+    assert "(shown when asked)" in ANSWER_V4.system and ANSWER_V4.system.count("\n") == ANSWER_V3.system.count("\n") + 1
+    assert get_answer_prompt("answer-v4") is ANSWER_V4
