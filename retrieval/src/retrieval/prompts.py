@@ -87,6 +87,7 @@ class AnswerEvidence:
     before: str = ""
     after: str = ""
     part: str = ""  # answer-v3: "" 조각 전체 · "end" 앞 조각의 끝부분 · "start" 뒤 조각의 앞부분
+    on_screen: bool = False  # answer-v4: 질문할 때 화면의 슬라이드 · 직전 발화(설계 변경 27)
 
 
 def _evidence_v1(i: int, e: AnswerEvidence) -> str:
@@ -108,7 +109,13 @@ def _evidence_v3(i: int, e: AnswerEvidence) -> str:
     return f"[{i}] {kind} {e.label}{_PART_NOTES[e.part]}\n<evidence>{e.content}</evidence>"
 
 
-_EVIDENCE_FORMATS = {"v1": _evidence_v1, "v2": _evidence_v2, "v3": _evidence_v3}
+def _evidence_v4(i: int, e: AnswerEvidence) -> str:
+    kind = "SLIDE" if e.source_type == "DOCUMENT" else "TRANSCRIPT"
+    mark = " (shown when asked)" if e.on_screen else ""
+    return f"[{i}] {kind} {e.label}{_PART_NOTES[e.part]}{mark}\n<evidence>{e.content}</evidence>"
+
+
+_EVIDENCE_FORMATS = {"v1": _evidence_v1, "v2": _evidence_v2, "v3": _evidence_v3, "v4": _evidence_v4}
 
 
 def expand_with_neighbors(selected: Sequence[str], prev_of: Callable[[str], Optional[str]],
@@ -243,7 +250,26 @@ ANSWER_V3 = AnswerPrompt(
     evidence_format="v3",
 )
 
-ANSWER_PROMPTS: dict[str, AnswerPrompt] = {p.version: p for p in (ANSWER_V1, ANSWER_V2, ANSWER_V3)}
+ANSWER_V4 = AnswerPrompt(
+    version="answer-v4",
+    # 12/15 설계 변경 27: "이 코드" · "이 루프"처럼 대상을 이름 없이 가리키는 질문은 지금 화면의 것을 뜻한다.
+    # 백엔드가 질문할 때 화면의 슬라이드 · 직전 발화를 근거에 (shown when asked)로 붙이고,
+    # 그 근거를 가리킨다고 읽게 한다.
+    # 거절 규칙("흐릿하면 이관")은 근거에 끌려가 효과가 없었다(12/15 측정, 5건 중 0~1건). 표시가 없으면 v3와 같다.
+    system=ANSWER_V3.system.replace(
+        "Do not correct words in any other way. Leave out anything whose "
+        "meaning is unclear.\n",
+        "Do not correct words in any other way. Leave out anything whose "
+        "meaning is unclear.\n"
+        "- Items marked (shown when asked) are the slide on screen and the words spoken just before the question was "
+        "asked. When the question points to something without naming it (\"이 코드\", \"이 루프\", \"그 예시\"), it "
+        "means the thing in those items.\n",
+    ),
+    evidence_format="v4",
+)
+assert ANSWER_V4.system != ANSWER_V3.system
+
+ANSWER_PROMPTS: dict[str, AnswerPrompt] = {p.version: p for p in (ANSWER_V1, ANSWER_V2, ANSWER_V3, ANSWER_V4)}
 DEFAULT_ANSWER_VERSION = ANSWER_V3.version  # 서비스 기본(design-changes 23번, 12/15).
 
 
