@@ -380,11 +380,12 @@
   - AI_ANSWERED 질문을 ESCALATED로 바꾸고 `escalation_reason = AUDIENCE_REQUESTED`(새 값). 한 번만 바뀌고, 이미 이관 · 완료면 그대로.
   - 일반 이관 질문처럼 공개 목록 · 공감순 · 강연자 목록에 들어간다. AI 답변은 철회하지 않고 질문자에게만 계속 보인다
     (공개 질문에는 답변이 없다). 강연자 화면에 AI 답변을 따로 붙여 보여 주지 않는다.
+  - 강연자 화면의 AI 답변 목록에서 빠지고 이관 질문 목록에만 나온다. 강연자는 이 답변을 철회할 수 없다(API-33이 409 ANSWER_NOT_ACTIVE).
   - 평가 저장 · AUDIENCE_UNHELPFUL 후보는 지금과 같다. 강연이 끝난 뒤에는 escalate 없이 평가만(409 SESSION_NOT_LIVE).
   - 응답에 `question_status`. 관리자 지표(API-64)에 `audience_escalated_count`. AI 처리율 계산은 그대로(넘긴 질문은 이관으로 셈).
 - **화면(프론트):** 질문자가 "부족해요"를 누르면 "강연자에게 다시 물어볼까요?" 확인 → 예면 `escalate: true`로 보낸다. 버튼을 따로 두지 않는다.
 - **스키마:** `ck_questions_escalation_reason`에 `AUDIENCE_REQUESTED` 추가(백엔드 팀).
-- **바꿀 문장:** API-34 입력 · 처리 · 오류, 8.2.13 escalation_reason 값, API-64 지표 항목.
+- **바꿀 문장:** API-34 입력 · 처리 · 오류, API-33 오류(청중이 넘긴 질문), 8.2.13 escalation_reason 값, API-64 지표 항목.
 
 ## 바뀌지 않는 것 (확인용)
 
