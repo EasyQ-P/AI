@@ -219,6 +219,15 @@ A-3 검수(엄윤종) → 엄윤종 최종 데이터셋 ┐
 - 서버 관리자(11/26 문의): 로컬 API 상시 실행, SQLite 파일, 강연 중 GPU 0번 사용 — **모두 가능 답변(최의찬 기억, 원문 미확인, 12/3 기록)**. (`/data` 없음 → `DATA_ROOT=/home/t26112/easyq-data`로 확정, design-changes 4번)
 
 ## 다음 할 일
+- **12/15 교안 설명 문장 변환 · 운영 τ 0.5 (design-changes 22번)** — AI `feature/judge-input-conversion`, 백엔드 `feature/slide-sentences`
+  - 원인: 12/14 시연 강연에서 질문 전부 이관. 판정 모델(MIT 발화 문장으로 학습)이 글머리표 슬라이드 글에 낮은 점수
+  - AI 레포: 7.4.22 `threshold` 입력(서빙 중인 등록 버전의 τ만 바꾼 배포 행, 사유 필수, 0 초과 1 미만). 전체 시험 통과, Codex 검토 반영
+  - 백엔드: 교안 처리 때 조각마다 Haiku가 설명 문장 → `knowledge_chunks.judge_content`. 검색 · 판정은 변환 글, 답변 · 인용 · 요약은 원문. api_usage operation `DOCUMENT_TEXT`(단가 `DOCUMENT_TEXT_INPUT/OUTPUT_USD_PER_MTOK`). 백엔드 팀에 컬럼 추가(+ operation 제약 있으면 값 추가) 요청함. 스키마 파일이 없어 백엔드 시험은 컬럼 추가 뒤
+  - 측정(시험 A, 로컬): τ 0.5 + 변환 + v3 → 처리율 79.9%, 라벨 기준 오답 7.3%(Haiku로 다시 보면 "답 못 함" 0/31), 의견 이관 98.1%, 발표 교안 질문 10/11. 근거 충실도(인용 조각만) 93.8% · 문맥 포함 97.6%
+  - **근거 충실도는 측정마다 흔들림**: τ 0.877 + v3를 두 번 따로 생성하면 94.7% · 96.9%(같은 답 16/101). 같은 질문끼리 τ 0.877 94.6% vs τ 0.5 94.3%, 새로 답한 51개 92.9%. 발표에는 단일값 96.9% 대신 평균 · 범위로
+  - 사람 확인 엑셀: `data/local/answer-cmp/사람확인_라벨상오답_tau05.xlsx`(31건, 팀 안에서만)
+  - 남은 일: 두 PR 머지 → 백엔드 배포 → 학과 서버에서 `PUT /api/v1/deployment {"model_version":"judge-v1","threshold":0.5,"reason":...}` → 기존 교안 다시 올리기 → 서비스에서 시험 A · 지연 다시 재기
+  - 나중에: 교안 근거 과잉 해석(이유 · 목적 덧붙임) 막는 프롬프트 한 줄(PR #34 쪽, 2회 측정 필요 약 $1.3), "N페이지" · 목차 질문(페이지 인식 검색), 교안 재처리 때 변환 결과 재사용
 - **12/3 학과 서버 학습 준비** — 브랜치 `feature/hf-compat-server`(PR 전)
   - 결정(최의찬): 학과 서버에 패키지를 직접 설치하지 않는다(`pip --target .pylib`도 안 함, 가이드: 가상환경 금지 · 관리자 요청). 서버 관리자 11/26 답변: 로컬 API 상시 실행 · SQLite 파일 · 강연 중 GPU 0번 모두 가능(최의찬 기억, 원문 미확인)
   - 서버 패키지(가이드 pip list + 12/3 확인): fastapi 0.110.1 · pydantic 2.6.4 · SQLAlchemy 2.0.29 · uvicorn 0.29.0 · torch 2.1.2 · numpy 1.26.2 · transformers 4.57.2 · tokenizers 0.22.1 · safetensors 0.4.3 · hub 0.36.0. **없음: pydantic-settings · alembic · Mako** → 12/3 관리자(전준혁)에게 2.2.1 · 1.14.1 · 1.3.12 요청(신규만, 기존 변경 없음). alembic 1.15+는 typing-extensions ≥4.12라 서버(4.9.0)와 안 맞아 1.14.1
