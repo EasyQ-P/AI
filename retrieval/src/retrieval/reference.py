@@ -52,7 +52,8 @@ _NON_WORD = re.compile(r"[^\w]|_")
 
 TITLE_LINES = 3          # 쪽 첫 조각의 앞 몇 줄을 제목 후보로 보나
 TITLE_MAX_CHARS = 30     # 정규화 뒤 이보다 긴 줄은 제목으로 보지 않는다
-TITLE_REPEAT_PAGES = 3   # 이만큼의 서로 다른 쪽 앞줄에 같은 글이 있으면 머리글 · 꼬리글 · 구역 표시로 본다
+TITLE_REPEAT_PAGES = 3   # 같은 줄 위치에 같은 글이 이만큼의 서로 다른 쪽에 있으면 머리글 · 꼬리글 · 구역 표시로 본다
+TITLE_SPREAD_PAGES = 5   # 줄 위치와 상관없이 이만큼의 쪽 앞줄에 있어도 머리글로 본다
 
 
 def _norm(text: str) -> str:
@@ -92,27 +93,32 @@ def title_lines(first_chunk_text: str) -> list:
     return out
 
 
-def title_reference(question: str, pages: dict):
-    """pages = {쪽 키: 그 쪽 첫 조각 글}. 질문이 어느 쪽 제목을 그대로 가리키면 그 쪽 키, 아니면 None.
+def title_pages(question: str, pages: dict) -> list:
+    """pages = {쪽 키: 그 쪽 첫 조각 글}. 질문이 그대로 가리키는 제목의 쪽 키들(pages 순서), 없으면 [].
 
     - 질문은 요청 말("설명해줘" · "알려줘" · "뭐야" …)로 끝나야 하고, 그것과 덧붙는 말("순서" · "내용" …)을 뗀 말이
       제목과 정확히 같아야 한다(제목 + 조사도 같다고 본다). 부분 일치는 보지 않는다.
-    - 제목 후보는 쪽 첫 조각의 앞 3줄. 서로 다른 3쪽 이상의 앞줄에 같은 글은 머리글 등으로 보고 뺀다.
-    - 맞는 쪽이 여럿이면 그 줄이 가장 앞에 있는 쪽. 그래도 여럿이면 None
-      (목차 쪽의 목록 줄보다 그 쪽의 첫 줄이 앞선다)."""
+    - 제목 후보는 쪽 첫 조각의 앞 3줄. 같은 줄 위치에 3쪽 이상, 또는 앞줄 어디든 5쪽 이상 있는 글은 머리글 등으로
+      보고 뺀다(목차의 목록 줄은 위치가 달라, 두 쪽에 걸친 제목을 머리글로 잘못 보지 않는다).
+    - 맞는 줄이 가장 앞에 있는 쪽들만 돌려준다(목차 쪽의 목록 줄보다 그 쪽의 첫 줄이 앞선다). 같은 제목이 두 쪽에
+      걸치면 둘 다 돌려준다(그 쪽들을 함께 쓸지는 부르는 쪽이 정한다)."""
     cores = request_cores(question)
     if not cores:
-        return None
+        return []
     lines = {key: title_lines(text) for key, text in pages.items()}
-    seen = {}
+    at, spread = {}, {}
     for norms in lines.values():
+        for position, norm in set((i, n) for i, n in enumerate(norms) if n):
+            at[(norm, position)] = at.get((norm, position), 0) + 1
         for norm in set(n for n in norms if n):
-            seen[norm] = seen.get(norm, 0) + 1
+            spread[norm] = spread.get(norm, 0) + 1
+    headers = {norm for (norm, _), count in at.items() if count >= TITLE_REPEAT_PAGES}
+    headers |= {norm for norm, count in spread.items() if count >= TITLE_SPREAD_PAGES}
     wanted = set(cores)
     best, keys = None, []
     for key, norms in lines.items():
         for position, norm in enumerate(norms):
-            if not norm or seen[norm] >= TITLE_REPEAT_PAGES:
+            if not norm or norm in headers:
                 continue
             if any(core == norm + p for core in wanted for p in _PARTICLES):
                 if best is None or position < best:
@@ -120,4 +126,10 @@ def title_reference(question: str, pages: dict):
                 elif position == best:
                     keys.append(key)
                 break
+    return keys
+
+
+def title_reference(question: str, pages: dict):
+    """title_pages가 쪽 하나만 찾으면 그 키, 아니면 None(0.5.0과 같은 동작)."""
+    keys = title_pages(question, pages)
     return keys[0] if len(keys) == 1 else None

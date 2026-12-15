@@ -4006,7 +4006,7 @@ wheels = [
 
 [[package]]
 name = "retrieval"
-version = "0.5.0"
+version = "0.5.1"
 source = { editable = "retrieval" }
 
 [package.optional-dependencies]
